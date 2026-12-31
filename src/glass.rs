@@ -342,7 +342,11 @@ fn watch(back: &Mutex<Back>, need: &AtomicI32, ctx: &egui::Context) {
             source = sys::Source::open(mon).ok();
             retry = Instant::now() + Duration::from_secs(2);
         }
-        let Some(r) = place() else { return };
+        // 막 뜨는 중이면 아직 자리가 없다
+        let Some(r) = place() else {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
         let want = screen::Rect { x: r.x - MARGIN, y: r.y - MARGIN, w: r.w + MARGIN * 2, h: r.h.min(need.load(Relaxed)) + MARGIN * 2 };
         let moved = want != last;
         let got = match &mut source {
