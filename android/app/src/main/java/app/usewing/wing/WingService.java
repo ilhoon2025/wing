@@ -158,17 +158,17 @@ public final class WingService extends AccessibilityService {
         return out.toString();
     }
 
-    /** 화면의 단추가 나타나서 더 바뀌지 않을 때까지, 길어야 ms만큼 기다린다. */
+    /** 화면의 단추가 나타나서 더 바뀌지 않을 때까지 ms만큼 기다린다. 다 떴으면 "2", 바뀌는 중이면 "1", 앱 창이 아직 없으면 "0". */
     String settle(long ms) throws Exception {
         long end = SystemClock.uptimeMillis() + ms;
-        String was = "";
-        while (SystemClock.uptimeMillis() < end) {
+        String was = null;
+        while (true) {
             String now = front() + nodes(60);
-            if (now.equals(was) && !now.endsWith("[]")) break;
+            if (now.equals(was) && !now.endsWith("[]")) return "2";
             was = now;
+            if (SystemClock.uptimeMillis() >= end) return getRootInActiveWindow() == null ? "0" : "1";
             SystemClock.sleep(150);
         }
-        return "";
     }
 
     private static String spot(AccessibilityNodeInfo n) throws Exception {

@@ -136,8 +136,8 @@ pub fn elements(windows: &[(isize, usize)], _wait: Duration) -> Vec<Vec<Element>
 }
 
 /// 화면이 다 그려져 잠잠해질 때까지 기다린다.
-pub fn settle(ms: u64) {
-    let _ = call("settle", &ms.to_string());
+pub fn settle(ms: u64) -> u8 {
+    call("settle", &ms.to_string()).ok().and_then(|s| s.parse().ok()).unwrap_or(1)
 }
 
 pub fn window_at(_: i32, _: i32) -> isize {

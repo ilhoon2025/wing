@@ -463,7 +463,18 @@ impl Engine {
         let first = self.cfg.speed.timing().0;
         input::sleep(first);
         #[cfg(target_os = "android")]
-        return sys::settle((first * 8).clamp(1500, 5000));
+        {
+            // 앱이 켜지는 중이라 창이 아직 없으면 더 오래 기다린다
+            let (t, short) = (Instant::now(), Duration::from_millis((first * 8).clamp(1500, 5000)));
+            while !input::stopped() {
+                match sys::settle(450) {
+                    2 => break,
+                    0 if t.elapsed() < Duration::from_secs(10) => {}
+                    _ if t.elapsed() < short => {}
+                    _ => break,
+                }
+            }
+        }
         #[cfg(not(target_os = "android"))]
         self.quiet_screen(first);
     }

@@ -58,7 +58,8 @@ final class Bar {
     private boolean right = true;
     private final Runnable watch = this::draw;
     private ValueAnimator size, flap;
-    private final Runnable hush = () -> bubble(false);
+    /** 답을 다 읽었을 때쯤 풍선을 접고, 쓰는 중이 아니면 바도 날개로 되돌린다. */
+    private final Runnable hush = () -> { if (open && !typing && !mic && input.length() == 0) shut(); else bubble(false); };
 
     Bar(WingService s) {
         this.s = s;
@@ -322,6 +323,7 @@ final class Bar {
     /** Wing 앱 화면을 보는 동안에는 단추를 가리지 않게 숨는다. */
     void home(boolean on) {
         athome = on;
+        if (on && open && mode.equals("idle")) { shut(); return; }
         if (shown) root.setVisibility(on && !open ? View.GONE : View.VISIBLE);
     }
 
