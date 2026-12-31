@@ -1,0 +1,4 @@
+/target
+/qa-out
+/dist
+*.part
