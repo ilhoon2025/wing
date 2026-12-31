@@ -40,10 +40,12 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         ui = new Ui(this);
+        getWindow().setDecorFitsSystemWindows(false);
         LinearLayout root = ui.box(true);
         root.setBackgroundColor(ui.back);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
+        scroll.setDefaultFocusHighlightEnabled(false);
         FrameLayout middle = new FrameLayout(this);
         page = ui.box(true);
         page.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(24));
@@ -72,12 +74,19 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         App.watchers.add(watch);
+        front(true);
         build();
     }
 
     @Override protected void onPause() {
         App.watchers.remove(watch);
+        front(false);
         super.onPause();
+    }
+
+    private static void front(boolean on) {
+        WingService.home = on;
+        if (WingService.me != null && WingService.me.bar != null) WingService.me.bar.home(on);
     }
 
     private void live() {

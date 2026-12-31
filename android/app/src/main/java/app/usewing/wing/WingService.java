@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /** 화면을 읽고 대신 누르는 곳. size부터 shot까지는 엔진의 스레드에서 불린다. */
 public final class WingService extends AccessibilityService {
     static volatile WingService me;
+    static boolean home;
     Bar bar;
     /** 이때까지는 내가 누른 것이라 사용자의 손으로 보지 않는다 */
     private volatile long mine;
@@ -40,6 +41,7 @@ public final class WingService extends AccessibilityService {
     @Override protected void onServiceConnected() {
         me = this;
         bar = new Bar(this);
+        bar.home(home);
         App.changed();
     }
 
@@ -154,6 +156,19 @@ public final class WingService extends AccessibilityService {
             walk(w.getRoot(), max, screen(), out, budget);
         }
         return out.toString();
+    }
+
+    /** 화면의 단추가 나타나서 더 바뀌지 않을 때까지, 길어야 ms만큼 기다린다. */
+    String settle(long ms) throws Exception {
+        long end = SystemClock.uptimeMillis() + ms;
+        String was = "";
+        while (SystemClock.uptimeMillis() < end) {
+            String now = front() + nodes(60);
+            if (now.equals(was) && !now.endsWith("[]")) break;
+            was = now;
+            SystemClock.sleep(150);
+        }
+        return "";
     }
 
     private static String spot(AccessibilityNodeInfo n) throws Exception {

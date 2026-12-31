@@ -26,6 +26,7 @@ public final class Host {
             switch (op) {
                 case "size": return s.size();
                 case "nodes": return s.nodes(Integer.parseInt(arg));
+                case "settle": return s.settle(Long.parseLong(arg));
                 case "at": { String[] p = arg.split(" "); return s.at(Integer.parseInt(p[0]), Integer.parseInt(p[1])); }
                 case "focused": return s.focused();
                 case "front": return s.front();

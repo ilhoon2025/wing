@@ -37,6 +37,9 @@ import java.util.concurrent.TimeUnit;
 final class Bar {
     private static final int BASE = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
 
+    /** 그림자가 잘리지 않을 자리 */
+    private static final int PAD = 14;
+
     private final WingService s;
     private final WindowManager wm;
     private Ui ui;
@@ -48,7 +51,7 @@ final class Bar {
     private ScrollView sayBox;
     private ImageView wing, act;
     private Marks marks;
-    private boolean open, typing, dodging, shown;
+    private boolean open, athome, typing, dodging, shown;
     private String mode = "idle", said = "";
     private boolean mic, hearing;
     private int keyboard = -1, sideX, sideY = -1;
@@ -86,7 +89,7 @@ final class Bar {
         LinearLayout col = ui.box(true);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
-        col.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
+        col.setPadding(ui.dp(PAD), ui.dp(PAD), ui.dp(PAD), ui.dp(PAD));
         col.setClipToPadding(false);
         root.setClipChildren(false);
 
@@ -167,6 +170,7 @@ final class Bar {
         input.setText(t);
         open = false;
         if (was) open(false);
+        home(athome);
         draw();
     }
 
@@ -182,7 +186,7 @@ final class Bar {
 
     // ── 자리 ──
 
-    private int full() { return Math.min(s.screen().width() - ui.dp(16), ui.dp(560)); }
+    private int full() { return Math.min(s.screen().width() - ui.dp(2 * PAD), ui.dp(560)); }
 
     private void place(boolean update) {
         Rect r = s.screen();
@@ -190,16 +194,16 @@ final class Bar {
         at.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
         if (open) {
             at.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            at.width = full() + ui.dp(16);
+            at.width = Math.min(r.width(), full() + ui.dp(2 * PAD));
             at.x = 0;
             at.y = keyboard > 0 ? r.height() - keyboard : ui.dp(40);
         } else {
             at.gravity = Gravity.TOP | Gravity.LEFT;
             at.width = ViewGroup.LayoutParams.WRAP_CONTENT;
             if (sideY < 0) sideY = r.height() * 6 / 10;
-            sideX = right ? r.width() - ui.dp(72) : 0;
+            sideX = right ? r.width() - ui.dp(56 + 2 * PAD - 6) : -ui.dp(6);
             at.x = sideX;
-            at.y = Math.max(ui.dp(40), Math.min(keyboard > 0 ? keyboard - ui.dp(80) : r.height() - ui.dp(120), sideY));
+            at.y = Math.max(ui.dp(40), Math.min(keyboard > 0 ? keyboard - ui.dp(150) : r.height() - ui.dp(120), sideY));
         }
         at.height = ViewGroup.LayoutParams.WRAP_CONTENT;
         if (update && shown) wm.updateViewLayout(root, at);
@@ -216,8 +220,9 @@ final class Bar {
         int to = ui.dp(56);
         if (open) {
             TextView t = input.getVisibility() == View.VISIBLE ? input : doing;
-            CharSequence w = t.length() > 0 ? t.getText() : t.getHint() == null ? "" : t.getHint();
-            to = Math.max(ui.dp(210), Math.min(full(), Math.round(t.getPaint().measureText(w.toString())) + ui.dp(128)));
+            // 안내 글이 줄바꿈되면 글을 쓰는 중에도 높이가 늘어나므로 둘 중 긴 쪽에 맞춘다
+            float w = Math.max(wide(t, t.getText()), wide(t, t.getHint()));
+            to = Math.max(ui.dp(210), Math.min(full(), Math.round(w) + ui.dp(134)));
         }
         int from = pill.getLayoutParams().width;
         if (size != null) size.cancel();
@@ -228,13 +233,16 @@ final class Bar {
         size.start();
     }
 
+    private static float wide(TextView t, CharSequence s) { return s == null ? 0 : t.getPaint().measureText(s.toString()); }
+
     private void open(boolean type) {
         if (!open) {
             open = true;
+            root.setVisibility(View.VISIBLE);
             button();
             place(true);
             resize();
-            act.setAlpha(0);
+            act.setAlpha(0f);
             act.animate().alpha(1).setDuration(260).start();
         }
         if (type) type();
@@ -247,6 +255,7 @@ final class Bar {
         button();
         place(true);
         resize();
+        home(athome);
     }
 
     private void type() {
@@ -294,18 +303,26 @@ final class Bar {
         if (on) SystemClock.sleep(50);
     }
 
-    /** 사진에 우리 것이 찍히지 않게 숨긴다. 화면에 실제로 반영될 때까지 두 장면을 기다린다. */
+    /** 사진에 우리 것이 찍히지 않게 숨긴다. 화면에 실제로 반영될 때까지 기다린다. */
     void veil(boolean on) {
         if (!on) { App.main.post(() -> veiled(1)); return; }
         CountDownLatch end = new CountDownLatch(1);
         App.main.post(() -> {
             veiled(0);
-            Choreographer.getInstance().postFrameCallback(a -> Choreographer.getInstance().postFrameCallback(b -> end.countDown()));
+            if (!shown) { end.countDown(); return; }
+            root.getViewTreeObserver().registerFrameCommitCallback(() -> Choreographer.getInstance().postFrameCallback(b -> end.countDown()));
+            root.invalidate();
         });
         try {
-            end.await(400, TimeUnit.MILLISECONDS);
+            end.await(1200, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {}
-        SystemClock.sleep(24);
+        SystemClock.sleep(34);
+    }
+
+    /** Wing 앱 화면을 보는 동안에는 단추를 가리지 않게 숨는다. */
+    void home(boolean on) {
+        athome = on;
+        if (shown) root.setVisibility(on && !open ? View.GONE : View.VISIBLE);
     }
 
     private void veiled(float a) {
@@ -348,7 +365,7 @@ final class Bar {
         if (on == (bubble.getVisibility() == View.VISIBLE)) return;
         if (!on) { bubble.setVisibility(View.GONE); return; }
         bubble.setVisibility(View.VISIBLE);
-        bubble.setAlpha(0);
+        bubble.setAlpha(0f);
         bubble.setTranslationY(ui.dp(18));
         bubble.setScaleX(.94f);
         bubble.setScaleY(.94f);
@@ -460,9 +477,9 @@ final class Bar {
 
         /** 가까운 쪽 가장자리에 붙는다. */
         private void dock() {
-            right = at.x + ui.dp(36) > s.screen().width() / 2;
+            right = at.x + ui.dp(42) > s.screen().width() / 2;
             sideY = at.y;
-            int from = at.x, to = right ? s.screen().width() - ui.dp(72) : 0;
+            int from = at.x, to = right ? s.screen().width() - ui.dp(56 + 2 * PAD - 6) : -ui.dp(6);
             ValueAnimator a = ValueAnimator.ofFloat(0, 1).setDuration(380);
             a.setInterpolator(Ui.SPRING);
             a.addUpdateListener(n -> { if (open || !shown) return; at.x = Math.round(from + (to - from) * (float) n.getAnimatedValue()); wm.updateViewLayout(root, at); });

@@ -462,9 +462,14 @@ impl Engine {
         }
         let first = self.cfg.speed.timing().0;
         input::sleep(first);
-        if !sys::FILM {
-            return input::sleep(first.max(300));
-        }
+        #[cfg(target_os = "android")]
+        return sys::settle((first * 8).clamp(1500, 5000));
+        #[cfg(not(target_os = "android"))]
+        self.quiet_screen(first);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn quiet_screen(&self, first: u64) {
         let area = self.map.area;
         let end = Instant::now() + Duration::from_millis(first * 4);
         let mut before = screen::capture(area, 320).ok();

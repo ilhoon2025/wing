@@ -4,12 +4,22 @@ on:
   push:
     tags: ["v*"]
 permissions:
-  contents: read
+  contents: write
 env:
   CARGO_TERM_COLOR: never
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  # 다 올라올 때까지 남에게 보이지 않는 초안에 모은다
+  TAG: v0.1.0
 
 jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh release view "$TAG" || gh release create "$TAG" --draft --title "Wing 0.1.0" --notes ""
+
   windows:
+    needs: draft
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,10 +27,11 @@ jobs:
       - run: cargo test --release
       - run: cargo build --release
       - run: mkdir out; copy target/release/wing.exe out/Wing-windows-x64.exe
-      - uses: actions/upload-artifact@v4
-        with: { name: windows, path: out }
+      - run: gh release upload "$TAG" out/* --clobber
+        shell: bash
 
   linux:
+    needs: draft
     # 오래된 배포판에서도 돌도록 일부러 옛 우분투에서 짓는다
     runs-on: ubuntu-22.04
     steps:
@@ -31,10 +42,11 @@ jobs:
       - run: cargo test --release
       - run: cargo build --release
       - run: bash packaging/linux/pack.sh
-      - uses: actions/upload-artifact@v4
-        with: { name: linux, path: out }
+      - run: gh release upload "$TAG" out/* --clobber
+        shell: bash
 
   mac:
+    needs: draft
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -44,10 +56,11 @@ jobs:
       - run: cargo build --release --target aarch64-apple-darwin
       - run: cargo build --release --target x86_64-apple-darwin
       - run: bash packaging/mac/pack.sh
-      - uses: actions/upload-artifact@v4
-        with: { name: mac, path: out }
+      - run: gh release upload "$TAG" out/* --clobber
+        shell: bash
 
   android:
+    needs: draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,5 +80,5 @@ jobs:
         working-directory: android
         env: { WING_KEYSTORE_PASSWORD: "${{ secrets.WING_KEYSTORE_PASSWORD }}" }
       - run: mkdir out && cp android/app/build/outputs/apk/release/*.apk out/Wing-android.apk
-      - uses: actions/upload-artifact@v4
-        with: { name: android, path: out }
+      - run: gh release upload "$TAG" out/* --clobber
+        shell: bash
