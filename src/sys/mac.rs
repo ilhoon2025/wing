@@ -667,7 +667,11 @@ fn mouse(kind: u32, at: Point, button: u32, clicks: i64) -> Result<()> {
     }
 }
 
+/// 방금 옮겨 놓은 자리. 시스템이 알려 주는 커서 자리는 조금 늦어서 바로 누르면 어긋난다.
+static PUT: Mutex<Option<(std::time::Instant, Point)>> = Mutex::new(None);
+
 pub fn put(x: i32, y: i32) -> Result<()> {
+    *PUT.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), Point { x, y }));
     let (kind, b) = match *HELD.lock().unwrap_or_else(|e| e.into_inner()) {
         None => (5, 0),
         Some(Button::Left) => (6, 0),
@@ -678,7 +682,8 @@ pub fn put(x: i32, y: i32) -> Result<()> {
 }
 
 pub fn button(b: Button, down: bool) -> Result<()> {
-    let at = cursor();
+    let put = PUT.lock().unwrap_or_else(|e| e.into_inner()).filter(|p| p.0.elapsed() < Duration::from_millis(400));
+    let at = put.map_or_else(cursor, |p| p.1);
     let clicks = {
         let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner());
         let same = l.filter(|(t, p, _)| t.elapsed() < Duration::from_millis(350) && (p.x - at.x).abs() < 4 && (p.y - at.y).abs() < 4);

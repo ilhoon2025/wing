@@ -102,8 +102,9 @@ extern "system" fn Java_app_usewing_wing_Core_send(mut env: JNIEnv, _: JClass, o
         "answer" => send(Cmd::Answer(arg == "1")),
         "mic" => send(Cmd::Mic(arg == "1")),
         "summon" => crate::app::summon(),
-        "touched" => input::touched(false),
-        "stop" => {
+        // 휴대폰에는 Esc가 없어서 화면을 만지면 멈춘다. 허락을 묻는 동안에는 화면을 살펴볼 수 있게 둔다
+        "touched" if !input::WORKING.load(Relaxed) || APP.get().is_some_and(|a| hold(&a.view).confirm.is_some()) => {}
+        "touched" | "stop" => {
             input::STOP.store(true, Relaxed);
             send(Cmd::Stop);
         }
