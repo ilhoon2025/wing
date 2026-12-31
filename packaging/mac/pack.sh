@@ -12,4 +12,5 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - --identifier app.usewing.Wing "$app"
 codesign --verify --strict "$app"
 ln -s /Applications target/dmg/Applications
-hdiutil create -volname Wing -srcfolder target/dmg -format UDZO -ov out/Wing-mac.dmg
+# 크기를 맡기면 가끔 모자라게 잡아 실패한다
+hdiutil create -volname Wing -size "$(($(du -sm target/dmg | cut -f1) + 60))m" -srcfolder target/dmg -format UDZO -ov out/Wing-mac.dmg
