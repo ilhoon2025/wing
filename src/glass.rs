@@ -241,6 +241,10 @@ struct Gl {
 impl Gl {
     unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
         unsafe {
+            // 그래픽 장치가 없는 가상 맥에서는 셰이더를 준비하는 데만 십몇 초를 멈춘다. 그때는 단색 바로 둔다
+            if cfg!(target_os = "macos") && gl.get_parameter_string(glow::RENDERER).contains("Software") {
+                return Err("그래픽 장치가 없어요".into());
+            }
             let program = gl.create_program()?;
             let mut parts = vec![];
             for (kind, src) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)] {
