@@ -1,0 +1,36 @@
+plugins { id "com.android.application" }
+
+// 서명 열쇠는 저장소에 넣지 않는다. 환경 변수로만 받는다.
+def ring = System.getenv("WING_KEYSTORE")
+
+android {
+    namespace "app.usewing.wing"
+    compileSdk 35
+    defaultConfig {
+        applicationId "app.usewing.wing"
+        minSdk 30
+        targetSdk 35
+        versionCode 1
+        versionName "0.1.0"
+    }
+    signingConfigs {
+        if (ring) release {
+            storeFile file(ring)
+            storePassword System.getenv("WING_KEYSTORE_PASSWORD")
+            keyAlias "wing"
+            keyPassword System.getenv("WING_KEYSTORE_PASSWORD")
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard.pro"
+            if (ring) signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    dependenciesInfo { includeInApk false }
+}

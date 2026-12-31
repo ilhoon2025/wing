@@ -1,0 +1,2 @@
+<!-- 내 PC나 같은 와이파이에서 도는 AI 서버는 http를 쓴다 -->
+<network-security-config><base-config cleartextTrafficPermitted="true" /></network-security-config>

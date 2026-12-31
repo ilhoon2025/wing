@@ -1,0 +1,2 @@
+-keep class app.usewing.wing.Core { native <methods>; }
+-keep class app.usewing.wing.Host { public *; }

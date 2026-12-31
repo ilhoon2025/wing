@@ -1,0 +1,11 @@
+<resources>
+    <style name="Wing" parent="android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">@color/back</item>
+        <item name="android:colorAccent">#F07848</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+    <color name="back">#FFF8F1</color><color name="card">#FFFFFF</color><color name="ink">#2B1620</color><color name="dim">#8A6F74</color><color name="field">#F8EBE1</color>
+</resources>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>Wing</string>
+	<key>CFBundleDisplayName</key><string>Wing</string>
+	<key>CFBundleIdentifier</key><string>app.usewing.Wing</string>
+	<key>CFBundleExecutable</key><string>Wing</string>
+	<key>CFBundleIconFile</key><string>icon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>VERSION</string>
+	<key>CFBundleVersion</key><string>VERSION</string>
+	<key>CFBundleDevelopmentRegion</key><string>ko</string>
+	<key>LSMinimumSystemVersion</key><string>12.0</string>
+	<key>LSUIElement</key><true/>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSMicrophoneUsageDescription</key><string>말로 시키면 이 맥 안에서 글로 바꿔요. 마이크를 켰을 때만 들어요.</string>
+	<key>NSScreenCaptureUsageDescription</key><string>시킨 일을 하려고 화면을 봐요. 직접 연결한 AI에게만 보내요.</string>
+</dict>
+</plist>

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Wing
+Comment=말하거나 쓰면 화면을 보고 컴퓨터를 대신 조작해요
+Comment[en]=Say or type it, and Wing works your computer for you
+Exec=wing
+Icon=app.usewing.Wing
+Categories=Utility;
+Keywords=AI;assistant;automation;
+StartupNotify=false
