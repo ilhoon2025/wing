@@ -1,6 +1,6 @@
 //! 움직임: 스프링, 등장, 흐르는 빛. 움직이는 동안에만 화면을 다시 그린다.
 use crate::app::{ACCENT, ON_ACCENT};
-use eframe::egui::{self, Color32, CornerRadius, Id, Rect, Sense, Shape, Stroke, TextStyle, Ui, Vec2, emath::TSTransform, epaint::RectShape, lerp, pos2, text::LayoutJob, text::TextFormat, vec2};
+use crate::gui::egui::{self, Color32, CornerRadius, Id, Rect, Sense, Shape, Stroke, TextStyle, Ui, Vec2, emath::TSTransform, epaint::RectShape, lerp, pos2, text::LayoutJob, text::TextFormat, vec2};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -177,13 +177,16 @@ pub fn segments<T: PartialEq + Clone>(ui: &mut Ui, id: &str, now: &mut T, all: &
     let id = Id::unique(("segments", id));
     let font = TextStyle::Button.resolve(ui.style());
     let names: Vec<_> = all.iter().map(|a| ui.painter().layout_no_wrap(a.1.into(), font.clone(), Color32::PLACEHOLDER)).collect();
-    let wide: f32 = names.iter().map(|g| g.size().x + 28.0).sum();
+    // 좁은 화면에서는 칸 사이를 줄여 한 줄에 담는다
+    let words: f32 = names.iter().map(|g| g.size().x).sum();
+    let gap = ((ui.available_width() - 6.0 - words) / names.len() as f32).clamp(6.0, 28.0);
+    let wide = words + gap * names.len() as f32;
     let (r, _) = ui.allocate_exact_size(vec2(wide + 6.0, 36.0), Sense::hover());
     let back = ui.painter().add(Shape::Noop);
     let (mut x, mut changed, mut on) = (r.left() + 3.0, false, r);
     let mut cells = vec![];
     for (i, g) in names.into_iter().enumerate() {
-        let cell = Rect::from_min_size(pos2(x, r.top() + 3.0), vec2(g.size().x + 28.0, 30.0));
+        let cell = Rect::from_min_size(pos2(x, r.top() + 3.0), vec2(g.size().x + gap, 30.0));
         x = cell.right();
         let res = ui.interact(cell, id.with(i), Sense::click());
         if res.clicked() && *now != all[i].0 {
@@ -220,8 +223,8 @@ pub fn segments<T: PartialEq + Clone>(ui: &mut Ui, id: &str, now: &mut T, all: &
 /// 손잡이가 튕기며 넘어가는 스위치.
 pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> bool {
     let font = TextStyle::Body.resolve(ui.style());
-    let g = ui.painter().layout_no_wrap(text.into(), font, ui.visuals().text_color());
-    let (r, mut res) = ui.allocate_exact_size(vec2(52.0 + g.size().x, 32.0), Sense::click());
+    let g = ui.painter().layout(text.into(), font, ui.visuals().text_color(), (ui.max_rect().width() - 52.0).max(80.0));
+    let (r, mut res) = ui.allocate_exact_size(vec2(52.0 + g.size().x, g.size().y.max(32.0)), Sense::click());
     if res.clicked() {
         *on = !*on;
         res.mark_changed();

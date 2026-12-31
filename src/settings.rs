@@ -3,7 +3,7 @@ use crate::app::primary;
 use crate::config::{self, Ask, Config, Connection, Kind, PRESETS, Speed, Theme};
 use crate::motion::{enter, rise, segments, spring, switch};
 use crate::{ai, cli, local, sys};
-use eframe::egui::{self, Align, CentralPanel, ComboBox, Frame, Layout, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, ViewportCommand as VC, vec2};
+use crate::gui::egui::{self, Align, CentralPanel, ComboBox, Frame, Layout, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, ViewportCommand as VC, vec2};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -93,6 +93,7 @@ fn breeze(ui: &mut Ui, what: Breeze, name: &str) -> bool {
     res.on_hover_text(name).clicked()
 }
 
+#[cfg(not(target_os = "android"))]
 /// 커서가 창 가장자리에 있으면 어느 쪽인지.
 fn edge(ctx: &egui::Context, all: egui::Rect) -> Option<egui::ResizeDirection> {
     use egui::ResizeDirection as D;
@@ -110,6 +111,30 @@ fn edge(ctx: &egui::Context, all: egui::Rect) -> Option<egui::ResizeDirection> {
         (_, _, _, true) => D::South,
         _ => return None,
     })
+}
+
+/// 접근성 권한이 꺼져 있으면 켜는 길을 먼저 보여 준다.
+#[cfg(target_os = "android")]
+fn power(ui: &mut Ui) {
+    let p = enter(ui.ctx(), egui::Id::unique("power"), sys::on(), 0.0, 0.45);
+    if sys::on() {
+        return;
+    }
+    rise(ui, p, vec2(0.0, 26.0), |ui| {
+        Frame::NONE.fill(ui.visuals().faint_bg_color).corner_radius(12).inner_margin(Margin::same(14)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("화면 조작 켜기").strong());
+            ui.label("Wing이 화면을 보고 대신 누르려면 접근성 권한이 필요해요. 시킨 일을 할 때만 화면을 AI에게 보내요.");
+            if ui.add(primary("접근성 설정 열기")).clicked() {
+                let _ = sys::call("open", "access");
+            }
+            ui.label(RichText::new("스위치가 회색이면 앱 정보에서 오른쪽 위 점 세 개를 누르고 ‘제한된 설정 허용’을 골라 주세요.").weak());
+            if ui.button("앱 정보 열기").clicked() {
+                let _ = sys::call("open", "info");
+            }
+        });
+        ui.add_space(12.0);
+    });
 }
 
 impl Settings {
@@ -149,6 +174,7 @@ impl Settings {
         self.has_key = self.cfg.current().is_some_and(|c| config::key(&c.id).is_some());
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn show(&mut self, ctx: &egui::Context, hide: bool) -> Out {
         let mut out = Out::default();
         match local::finished() {
@@ -193,37 +219,7 @@ impl Settings {
                     ui.add(egui::Label::new(RichText::new("Wing").size(17.0).strong()).selectable(false));
                 });
                 ui.add_space(8.0);
-                // 고른 자리로 알약이 미끄러진다
-                let ctx = ui.ctx().clone();
-                let pill = ui.painter().add(egui::Shape::Noop);
-                let mut on = egui::Rect::NOTHING;
-                for (i, (t, name)) in [(Tab::Ai, "AI 연결"), (Tab::Work, "조작"), (Tab::Memory, "기억"), (Tab::App, "앱")].into_iter().enumerate() {
-                    let p = enter(&ctx, self.born.with(("tab", i)), 0, i as f32 * 0.05, 0.4);
-                    rise(ui, p, vec2(-30.0, 0.0), |ui| {
-                        let (r, res) = ui.allocate_exact_size(vec2(108.0, 34.0), egui::Sense::click());
-                        if res.clicked() {
-                            self.tab = t;
-                        }
-                        let picked = self.tab == t;
-                        res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, picked, name));
-                        if picked {
-                            on = r;
-                        }
-                        let k = spring(&ctx, res.id.with("ink"), picked as u8 as f32, picked as u8 as f32, 260.0, 28.0).clamp(0.0, 1.0);
-                        let push = spring(&ctx, res.id.with("push"), if res.is_pointer_button_down_on() { -3.0 } else if res.hovered() && !picked { 5.0 } else { 0.0 }, 0.0, 420.0, 20.0);
-                        let ink = ui.visuals().text_color().lerp_to_gamma(crate::app::ON_ACCENT, k);
-                        ui.painter().text(r.left_center() + vec2(14.0 + push, 0.0), egui::Align2::LEFT_CENTER, name, egui::TextStyle::Button.resolve(ui.style()), ink);
-                        if res.has_focus() {
-                            ui.painter().rect_stroke(r.shrink(2.0), 8.0, egui::Stroke::new(1.5, ink), egui::StrokeKind::Inside);
-                        }
-                    });
-                }
-                if on.is_positive() {
-                    let y = spring(&ctx, self.born.with("pill"), on.center().y, on.center().y, 340.0, 24.0);
-                    // 빨리 움직일수록 길게 늘어난다
-                    let h = on.height() + (y - on.center().y).abs().min(26.0) * 0.5;
-                    ui.painter().set(pill, egui::Shape::rect_filled(egui::Rect::from_center_size(egui::pos2(on.center().x, y), vec2(on.width(), h)), 10.0, crate::app::ACCENT));
-                }
+                self.tabs(ui, false);
             });
             egui::Panel::top("buttons").exact_size(48.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(10, 6))).show(ui, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -239,16 +235,7 @@ impl Settings {
                 });
             });
             CentralPanel::default().frame(Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(Margin { left: 20, right: 20, top: 0, bottom: 20 })).show(ui, |ui| {
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    let p = enter(ui.ctx(), self.born.with("page"), (self.tab as u8, self.adding), 0.0, 0.45);
-                    rise(ui, p, vec2(0.0, 26.0), |ui| match self.tab {
-                    Tab::Ai if self.adding => self.add(ui, &mut out),
-                    Tab::Ai => self.ai(ui, &mut out),
-                    Tab::Work => self.work(ui, &mut out),
-                    Tab::Memory => self.memory(ui, &mut out),
-                    Tab::App => self.app(ui, &mut out),
-                    });
-                });
+                self.page(ui, &mut out);
             });
             if !full && let Some(d) = edge(ui.ctx(), all) {
                 use egui::{CursorIcon as C, ResizeDirection as D};
@@ -271,6 +258,115 @@ impl Settings {
         out
     }
 
+    /// 휴대폰에서는 앱 화면 전체가 설정이다. 넓으면 컴퓨터와 같이, 좁으면 탭을 위에 눕힌다.
+    #[cfg(target_os = "android")]
+    pub fn full(&mut self, ui: &mut Ui) -> Out {
+        let mut out = Out::default();
+        let wide = ui.available_width() >= 560.0;
+        let (soft, back) = (ui.visuals().faint_bg_color, ui.visuals().panel_fill);
+        if wide {
+            egui::Panel::left("tabs").exact_size(132.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(soft).inner_margin(Margin::same(12))).show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.add(egui::Label::new(RichText::new("Wing").size(17.0).strong()).selectable(false));
+                });
+                ui.add_space(8.0);
+                self.tabs(ui, false);
+            });
+        }
+        egui::Panel::top("buttons").exact_size(48.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(back).inner_margin(Margin::symmetric(10, 6))).show(ui, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                out.close = breeze(ui, Breeze::Close, "닫기");
+                if !wide {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add_space(10.0);
+                        ui.add(egui::Label::new(RichText::new("Wing").size(17.0).strong()).selectable(false));
+                    });
+                }
+            });
+        });
+        if !wide {
+            egui::Panel::top("tabs").exact_size(52.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(back).inner_margin(Margin { left: 16, right: 16, top: 2, bottom: 10 })).show(ui, |ui| {
+                let r = ui.max_rect();
+                ui.painter().rect_filled(egui::Rect::from_min_size(r.min, vec2(r.width(), 34.0)).expand(3.0), 13.0, soft);
+                self.tabs(ui, true);
+            });
+        }
+        CentralPanel::default().frame(Frame::NONE.fill(back).inner_margin(Margin { left: 20, right: 20, top: 6, bottom: 0 })).show(ui, |ui| self.page(ui, &mut out));
+        if self.dirty && (out.close || out.changed) {
+            out.changed = true;
+            self.dirty = false;
+        }
+        out
+    }
+
+    /// 고른 자리로 알약이 미끄러진다. `flat`이면 옆으로 늘어놓는다.
+    fn tabs(&mut self, ui: &mut Ui, flat: bool) {
+        let ctx = ui.ctx().clone();
+        let pill = ui.painter().add(egui::Shape::Noop);
+        let mut on = egui::Rect::NOTHING;
+        let size = if flat { vec2(ui.available_width() / 4.0, 34.0) } else { vec2(108.0, 34.0) };
+        let start = ui.cursor().min;
+        for (i, (t, name)) in [(Tab::Ai, "AI 연결"), (Tab::Work, "조작"), (Tab::Memory, "기억"), (Tab::App, "앱")].into_iter().enumerate() {
+            let p = enter(&ctx, self.born.with(("tab", i)), 0, i as f32 * 0.05, 0.4);
+            rise(ui, p, vec2(-30.0, 0.0), |ui| {
+                let (r, res) = if flat {
+                    let r = egui::Rect::from_min_size(start + vec2(size.x * i as f32, 0.0), size);
+                    (r, ui.interact(r, self.born.with(("cell", i)), Sense::click()))
+                } else {
+                    ui.allocate_exact_size(size, Sense::click())
+                };
+                if res.clicked() {
+                    self.tab = t;
+                }
+                let picked = self.tab == t;
+                res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, picked, name));
+                if picked {
+                    on = r;
+                }
+                let k = spring(&ctx, res.id.with("ink"), picked as u8 as f32, picked as u8 as f32, 260.0, 28.0).clamp(0.0, 1.0);
+                let push = spring(&ctx, res.id.with("push"), if res.is_pointer_button_down_on() { -3.0 } else if res.hovered() && !picked { 5.0 } else { 0.0 }, 0.0, 420.0, 20.0);
+                let ink = ui.visuals().text_color().lerp_to_gamma(crate::app::ON_ACCENT, k);
+                let (at, side) = if flat { (r.center() + vec2(0.0, -push / 3.0), egui::Align2::CENTER_CENTER) } else { (r.left_center() + vec2(14.0 + push, 0.0), egui::Align2::LEFT_CENTER) };
+                ui.painter().text(at, side, name, egui::TextStyle::Button.resolve(ui.style()), ink);
+                if res.has_focus() {
+                    ui.painter().rect_stroke(r.shrink(2.0), 8.0, egui::Stroke::new(1.5, ink), egui::StrokeKind::Inside);
+                }
+            });
+        }
+        if on.is_positive() {
+            let c = on.center();
+            // 빨리 움직일수록 길게 늘어난다
+            let (at, long) = if flat {
+                let x = spring(&ctx, self.born.with("pill"), c.x, c.x, 340.0, 24.0);
+                (egui::pos2(x, c.y), vec2((x - c.x).abs().min(26.0) * 0.5, 0.0))
+            } else {
+                let y = spring(&ctx, self.born.with("pill"), c.y, c.y, 340.0, 24.0);
+                (egui::pos2(c.x, y), vec2(0.0, (y - c.y).abs().min(26.0) * 0.5))
+            };
+            ui.painter().set(pill, egui::Shape::rect_filled(egui::Rect::from_center_size(at, on.size() + long), 10.0, crate::app::ACCENT));
+        }
+    }
+
+    /// 고른 탭의 내용.
+    fn page(&mut self, ui: &mut Ui, out: &mut Out) {
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            #[cfg(target_os = "android")]
+            power(ui);
+            let p = enter(ui.ctx(), self.born.with("page"), (self.tab as u8, self.adding), 0.0, 0.45);
+            rise(ui, p, vec2(0.0, 26.0), |ui| match self.tab {
+                Tab::Ai if self.adding => self.add(ui, out),
+                Tab::Ai => self.ai(ui, out),
+                Tab::Work => self.work(ui, out),
+                Tab::Memory => self.memory(ui, out),
+                Tab::App => self.app(ui, out),
+            });
+            #[cfg(target_os = "android")]
+            ui.add_space(24.0);
+        });
+    }
+
     fn link(&mut self, c: Connection, out: &mut Out) {
         self.cfg.active = c.id.clone();
         self.cfg.connections.push(c);
@@ -279,6 +375,7 @@ impl Settings {
         out.changed = true;
     }
 
+    #[cfg(not(target_os = "android"))]
     /// 이 PC의 모델 파일을 연결한다. 이미 있으면 그것을 고른다.
     fn join(&mut self, name: String, file: std::path::PathBuf, out: &mut Out) {
         self.trouble = None;
@@ -293,6 +390,7 @@ impl Settings {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     /// 뒤에서 하고 끝나면 화면을 다시 그린다.
     fn later<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
         let (tx, rx) = channel();
@@ -304,6 +402,7 @@ impl Settings {
         rx
     }
 
+    #[cfg(not(target_os = "android"))]
     /// 내 PC에서 도는 모델: 바로 받기, 파일 고르기, 켜져 있는 프로그램
     fn at_home(&mut self, ui: &mut Ui, out: &mut Out) {
         let row = |ui: &mut Ui, on: bool, name: &str, note: String| {
@@ -369,8 +468,13 @@ impl Settings {
     fn add(&mut self, ui: &mut Ui, out: &mut Out) {
         ui.heading("어떤 AI를 연결할까요?");
         ui.add_space(4.0);
+        #[cfg(not(target_os = "android"))]
         self.at_home(ui, out);
         for (title, pick) in [("설치된 CLI (내 구독 그대로)", Some(true)), ("실시간 음성·화면", None), ("API", Some(false))] {
+            // 휴대폰에는 설치된 CLI가 없다
+            if cfg!(target_os = "android") && pick == Some(true) {
+                continue;
+            }
             ui.label(RichText::new(title).weak());
             for (i, p) in PRESETS.iter().enumerate() {
                 let group = if p.2.live() { None } else { Some(p.2 == Kind::Cli) };
@@ -421,8 +525,9 @@ impl Settings {
         let mut c = self.cfg.connections[i].clone();
         let before = c.clone();
         let mut left = false;
+        let all = ui.available_width();
         egui::Grid::new("edit").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-            let w = 330.0;
+            let w = (all - 76.0).clamp(160.0, 330.0);
             ui.label("이름");
             left |= ui.add(TextEdit::singleline(&mut c.name).desired_width(w)).lost_focus();
             ui.end_row();
@@ -453,6 +558,18 @@ impl Settings {
                     out.reset = true;
                 }
                 ui.end_row();
+                #[cfg(target_os = "android")]
+                {
+                    ui.label("");
+                    if ui.button("복사한 키 붙여넣기").clicked() {
+                        match sys::call("paste", "").and_then(|k| config::set_key(&c.id, &k).map(|_| !k.trim().is_empty())) {
+                            Ok(have) => self.has_key = have,
+                            Err(e) => self.models = Some(Err(format!("키를 저장하지 못했어요: {e}"))),
+                        }
+                        out.reset = true;
+                    }
+                    ui.end_row();
+                }
             }
             ui.label("모델");
             ui.horizontal(|ui| {
@@ -527,7 +644,7 @@ impl Settings {
             out.changed |= segments(ui, "ask", &mut self.cfg.ask, &[(Ask::Risky, "보내기·삭제·결제만"), (Ask::Always, "모든 클릭과 입력"), (Ask::Never, "전체 허용")]);
         });
         if self.cfg.ask == Ask::Never {
-            ui.label(RichText::new("묻지 않고 전부 해요. 보내기, 삭제, 결제, 비밀번호 입력도요. 멈추려면 Esc 두 번").color(ui.visuals().warn_fg_color));
+            ui.label(RichText::new("묻지 않고 전부 해요. 보내기, 삭제, 결제, 비밀번호 입력도요. 멈추려면 ".to_owned() + if cfg!(target_os = "android") { "화면을 만지세요" } else { "Esc 두 번" }).color(ui.visuals().warn_fg_color));
         }
         ui.add_space(8.0);
         ui.label(RichText::new("항상 지킬 규칙").weak());
@@ -560,7 +677,7 @@ impl Settings {
             out.changed = true;
         }
         ui.horizontal(|ui| {
-            let r = ui.add(TextEdit::singleline(&mut self.fact).hint_text("기억할 내용").desired_width(320.0));
+            let r = ui.add(TextEdit::singleline(&mut self.fact).hint_text("기억할 내용").desired_width(320f32.min(ui.available_width() - 100.0)));
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.add(primary("기억하기")).clicked() || enter) && !self.fact.trim().is_empty() {
                 self.cfg.memory.push(std::mem::take(&mut self.fact).trim().into());
@@ -606,6 +723,16 @@ impl Settings {
             self.dirty |= r.changed();
             out.changed |= self.dirty && (r.lost_focus() || r.drag_stopped());
         });
+        #[cfg(not(target_os = "android"))]
+        self.hotkey(ui, out);
+        ui.add_space(16.0);
+        if ui.button("Wing 끄기").clicked() {
+            out.quit = true;
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn hotkey(&mut self, ui: &mut Ui, out: &mut Out) {
         ui.add_space(8.0);
         ui.label(RichText::new("부르는 단축키 (바꾸면 다시 켤 때 적용)").weak());
         ui.horizontal(|ui| {
@@ -622,10 +749,6 @@ impl Settings {
                 }
             });
         });
-        ui.add_space(16.0);
-        if ui.button("Wing 끄기").clicked() {
-            out.quit = true;
-        }
     }
 }
 

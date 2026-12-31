@@ -1,9 +1,7 @@
 //! 설정과 AI 연결 목록. API 키는 파일이 아니라 운영체제의 키 보관함에 둔다.
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-pub use crate::sys::key;
-#[cfg(not(target_os = "android"))]
-pub use crate::sys::set_key;
+pub use crate::sys::{key, set_key};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Kind {

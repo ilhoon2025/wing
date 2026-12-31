@@ -4,22 +4,19 @@ mod agent;
 mod ai;
 mod audio;
 mod config;
+mod gui;
 mod input;
 mod live;
 mod screen;
 mod sys;
 mod uia;
-#[cfg(not(target_os = "android"))]
 mod app;
 #[cfg(not(target_os = "android"))]
 mod cli;
-#[cfg(not(target_os = "android"))]
 mod glass;
 #[cfg(not(target_os = "android"))]
 mod local;
-#[cfg(not(target_os = "android"))]
 mod motion;
-#[cfg(not(target_os = "android"))]
 mod settings;
 #[cfg(not(target_os = "android"))]
 mod voice;

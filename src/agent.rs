@@ -598,6 +598,10 @@ impl Engine {
                 return Ok(None);
             }
             Act::Look => return Ok(Some("새 화면".into())),
+            #[cfg(target_os = "linux")]
+            Act::Draw(..) if crate::sys::flat() => {
+                return Ok(Some("이 데스크톱은 화면 효과가 꺼져 있어 화면 위에 그릴 수 없어요. 어디인지 말로 알려 주세요".into()));
+            }
             Act::Draw(shape, p, text) => {
                 let circle = *shape == Shape::Circle;
                 let points = p[..if circle { 1 } else { p.len() }].iter().enumerate().map(|(i, p)| {
@@ -650,7 +654,7 @@ impl Engine {
         }
         uia::leave_own();
         let speed = self.cfg.speed;
-        let (verdict, _pass) = {
+        let (verdict, mut pass) = {
             let scene = Scene { map: &self.map, elements: &self.elements, speed };
             let pass = scene.target(a)?.map(|(x, y)| uia::Through::at(x, y));
             (act::judge(a, &scene, self.cfg.ask), pass)
@@ -659,10 +663,14 @@ impl Engine {
             Verdict::Go => {}
             Verdict::No(why) => return Err(anyhow!(why)),
             Verdict::Ask(what) => {
+                // 묻는 동안에는 바의 단추가 눌려야 한다
+                drop(pass);
                 if !self.confirm(&what) {
                     self.skip = true;
                     return Ok(Some(format!("사용자가 거절함: {what}")));
                 }
+                uia::leave_own();
+                pass = Scene { map: &self.map, elements: &self.elements, speed }.target(a)?.map(|(x, y)| uia::Through::at(x, y));
             }
         }
         if let Act::Helper(who, what) = a {
@@ -674,6 +682,7 @@ impl Engine {
         }
         let scene = Scene { map: &self.map, elements: &self.elements, speed };
         let r = scene.run(a)?;
+        drop(pass);
         // 한 줄씩 이어지는 동작 사이의 짧은 틈
         input::sleep(speed.timing().0 / 4);
         Ok(r)

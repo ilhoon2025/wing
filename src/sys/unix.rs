@@ -186,3 +186,30 @@ mod tests {
         assert!(!child.wait().unwrap().success());
     }
 }
+
+/// 유리 뒤의 화면이 바뀌었는지 본다. 한동안 그대로면 천천히 본다.
+#[derive(Default)]
+pub struct Still {
+    old: Vec<u8>,
+    same: u32,
+}
+
+impl Still {
+    pub fn wait(&self, moved: bool) {
+        std::thread::sleep(std::time::Duration::from_millis(match self.same {
+            _ if moved => 4,
+            0..40 => 24,
+            _ => 90,
+        }));
+    }
+
+    pub fn changed(&mut self, px: Vec<u8>, moved: bool) -> Option<Vec<u8>> {
+        if !moved && px == self.old {
+            self.same += 1;
+            return None;
+        }
+        self.same = 0;
+        self.old.clone_from(&px);
+        Some(px)
+    }
+}

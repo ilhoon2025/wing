@@ -47,7 +47,6 @@ pub const ENGINE_EXE: &str = "llama-server.exe";
 /// 일하는 동안 지나간 장면을 모은다
 pub const FILM: bool = true;
 /// 바 뒤의 화면을 받아 와 유리로 그릴 수 있다
-pub const BACKDROP: bool = true;
 
 const NO_WINDOW: u32 = 0x0800_0000;
 static BAR: AtomicIsize = AtomicIsize::new(0);

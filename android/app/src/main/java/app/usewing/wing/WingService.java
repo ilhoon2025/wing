@@ -12,6 +12,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.Display;
@@ -32,16 +33,20 @@ import java.util.concurrent.atomic.AtomicReference;
 /** 화면을 읽고 대신 누르는 곳. size부터 shot까지는 엔진의 스레드에서 불린다. */
 public final class WingService extends AccessibilityService {
     static volatile WingService me;
-    static boolean home;
     Bar bar;
     /** 이때까지는 내가 누른 것이라 사용자의 손으로 보지 않는다 */
     private volatile long mine;
     private long lastShot;
+    /** 유리에 비칠 화면이 바뀌었을 수 있음 */
+    private volatile boolean fresh = true;
+    private long lastBack;
+    /** 비치는 창 뒤의 바탕과 그 창의 번호. 바가 접히면 버린다 */
+    private Bitmap base;
+    private int baseOf = -1;
 
     @Override protected void onServiceConnected() {
         me = this;
         bar = new Bar(this);
-        bar.home(home);
         App.changed();
     }
 
@@ -65,12 +70,13 @@ public final class WingService extends AccessibilityService {
     @Override public void onInterrupt() {}
 
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
+        fresh = true;
         if (bar != null) bar.keyboard(keyboardTop());
     }
 
     @Override public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
-        if (bar != null) bar.rebuild();
+        if (bar != null) bar.turned();
     }
 
     boolean isMine() { return SystemClock.uptimeMillis() < mine; }
@@ -166,7 +172,7 @@ public final class WingService extends AccessibilityService {
             String now = front() + nodes(60);
             if (now.equals(was) && !now.endsWith("[]")) return "2";
             was = now;
-            if (SystemClock.uptimeMillis() >= end) return getRootInActiveWindow() == null ? "0" : "1";
+            if (SystemClock.uptimeMillis() >= end) return now.contains("\"app\":\"\"") || getRootInActiveWindow() == null ? "0" : "1";
             SystemClock.sleep(150);
         }
     }
@@ -362,10 +368,98 @@ public final class WingService extends AccessibilityService {
         return buf.array();
     }
 
-    private Bitmap take() {
+    /**
+     * 유리에 비칠 화면: 바 바로 아래에 있는 앱의 창만 찍으므로 우리 바는 들어 있지 않다. 메모리에만 두고 어디에도 보내지 않는다.
+     * 안드로이드 14보다 낮으면 창 하나만 찍을 수 없어 화면이 바뀌었을 때만 바를 잠깐 숨기고 찍는다.
+     */
+    byte[] behind(int x, int y, int w, int h, boolean moved) {
+        boolean one = Build.VERSION.SDK_INT >= 34;
+        long end = SystemClock.uptimeMillis() + (moved ? 0 : one ? 900 : 2500);
+        while (!fresh && SystemClock.uptimeMillis() < end) SystemClock.sleep(40);
+        // 14부터는 영상처럼 알림 없이 바뀌는 화면도 가끔 다시 본다
+        if (!fresh && !moved && !one) return null;
+        fresh = false;
+        long wait = lastBack + (one ? 350 : 1200) - SystemClock.uptimeMillis();
+        if (wait > 0) SystemClock.sleep(wait);
+        lastBack = SystemClock.uptimeMillis();
+        if (!one) return shot(x, y, w, h, w, h);
+        Rect r = new Rect();
+        int id = under(x + w / 2, y + h / 2, r);
+        if (id < 0) return null;
+        Bitmap b = take(c -> takeScreenshotOfWindow(id, Runnable::run, c));
+        if (b == null) { fresh = true; return null; }
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        c.drawColor(0xFF000000);
+        // 홈 화면처럼 비치는 창은 배경 그림이 따로 있다
+        if (sheer(b, x - r.left, y - r.top, w, h)) {
+            Bitmap g = ground(id);
+            if (g != null) c.drawBitmap(g, -x, -y, null);
+        }
+        c.drawBitmap(b, r.left - x, r.top - y, null);
+        ByteBuffer buf = ByteBuffer.allocate(w * h * 4);
+        out.copyPixelsToBuffer(buf);
+        out.recycle();
+        b.recycle();
+        return buf.array();
+    }
+
+    /** 그 자리에 있는 앱 창의 번호. 없으면 -1. */
+    private int under(int x, int y, Rect r) {
+        for (AccessibilityWindowInfo i : getWindows()) {
+            if (i.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+            i.getBoundsInScreen(r);
+            if (r.contains(x, y)) return i.getId();
+        }
+        return -1;
+    }
+
+    private static boolean sheer(Bitmap b, int x, int y, int w, int h) {
+        for (int j = 8; j < h; j += 24) for (int i = 8; i < w; i += 40) {
+            int px = x + i, py = y + j;
+            if (px >= 0 && py >= 0 && px < b.getWidth() && py < b.getHeight() && b.getPixel(px, py) >>> 24 < 250) return true;
+        }
+        return false;
+    }
+
+    /** 바를 펴기 직전에 비치는 창의 바탕을 미리 찍어 둔다. */
+    void still(int x, int y) {
+        if (Build.VERSION.SDK_INT < 34) return;
+        new Thread(() -> {
+            synchronized (this) {
+                base = take();
+                lastShot = SystemClock.uptimeMillis();
+                baseOf = under(x, y, new Rect());
+            }
+        }).start();
+    }
+
+    /** 미리 찍어 둔 것이 없으면 바를 잠깐 숨기고 한 번 찍는다. */
+    private synchronized Bitmap ground(int id) {
+        if (base != null && baseOf == id) return base;
+        long wait = lastShot + 340 - SystemClock.uptimeMillis();
+        if (wait > 0) SystemClock.sleep(wait);
+        Bar on = bar;
+        if (on == null) return null;
+        on.veil(true);
+        try {
+            base = take();
+            baseOf = id;
+            lastShot = SystemClock.uptimeMillis();
+        } finally {
+            on.veil(false);
+        }
+        return base;
+    }
+
+    synchronized void drop() { base = null; }
+
+    private Bitmap take() { return take(c -> takeScreenshot(Display.DEFAULT_DISPLAY, Runnable::run, c)); }
+
+    private static Bitmap take(java.util.function.Consumer<TakeScreenshotCallback> ask) {
         CountDownLatch end = new CountDownLatch(1);
         AtomicReference<Bitmap> got = new AtomicReference<>();
-        takeScreenshot(Display.DEFAULT_DISPLAY, Runnable::run, new TakeScreenshotCallback() {
+        ask.accept(new TakeScreenshotCallback() {
             @Override public void onSuccess(ScreenshotResult r) {
                 try (var hw = r.getHardwareBuffer()) {
                     Bitmap b = Bitmap.wrapHardwareBuffer(hw, r.getColorSpace());

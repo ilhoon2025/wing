@@ -7,7 +7,9 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use jni::objects::{GlobalRef, JByteArray, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use serde_json::{Value, json};
+use std::ffi::{CStr, c_char, c_void};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -16,6 +18,7 @@ pub const TIPS: &str = "앱은 open 이름으로 연다. 이전 화면은 key ba
 pub const NO_APP: &str = "key home 뒤에 화면을 위로 밀어 앱 목록에서 찾아보세요.";
 /// 화면을 자주 찍을 수 없어서(1초에 세 번까지) 지나간 장면은 모으지 않는다
 pub const FILM: bool = false;
+pub const SYSTEM: &str = "시스템";
 
 struct Java {
     vm: JavaVM,
@@ -327,3 +330,119 @@ pub fn unstick() {
 }
 
 pub fn watch(_: Hotkey) {}
+
+// ── 바 ── 창은 자바가 띄우고, 여기서는 있는지와 어디인지만 안다
+
+static VISIBLE: AtomicBool = AtomicBool::new(false);
+/// 접근성 서비스가 켜져 있는지
+pub static ON: AtomicBool = AtomicBool::new(false);
+/// 바를 그리는 창이 화면에서 차지하는 자리(픽셀)
+pub static PLACE: Mutex<Option<Rect>> = Mutex::new(None);
+
+pub fn on() -> bool {
+    ON.load(Relaxed)
+}
+
+pub fn visible() -> bool {
+    VISIBLE.load(Relaxed)
+}
+
+pub fn show(_: bool) {
+    if on() && !VISIBLE.swap(true, Relaxed) {
+        let _ = call("show", "");
+    }
+}
+
+pub fn hide() {
+    if VISIBLE.swap(false, Relaxed) {
+        let _ = call("hide", "");
+    }
+}
+
+pub fn place_of_bar() -> Option<Rect> {
+    // 창이 생기기 전에는 빈 자리로 둔다. None이면 유리가 아예 멈춘다
+    Some(PLACE.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_default())
+}
+
+pub fn monitor_of_bar() -> i32 {
+    0
+}
+
+/// 만질 수 있는 자리는 장면마다 자바에 돌려준다.
+pub fn clip(_: [i32; 4]) {}
+
+pub fn unit(scale: f32) -> f32 {
+    scale
+}
+
+/// 애니메이션을 꺼 둔 사람인지.
+pub fn calm() -> bool {
+    call("calm", "").is_ok_and(|s| s == "1")
+}
+
+/// 바 뒤의 화면. 자바가 바로 아래 앱의 창만 찍어 주므로 우리 바는 들어 있지 않다.
+pub struct Source {
+    pub mon: i32,
+}
+
+impl Source {
+    pub fn open(mon: i32) -> Result<Self> {
+        Ok(Self { mon })
+    }
+
+    pub fn next(&mut self, want: Rect, moved: bool) -> Result<Option<(Rect, Vec<u8>)>> {
+        let Some(a) = monitors().first().and_then(|m| crate::glass::cross(want, *m)) else {
+            std::thread::sleep(Duration::from_millis(100));
+            return Ok(None);
+        };
+        let mut rgba = java(|env, host| {
+            let v: Vec<JValue> = [a.x, a.y, a.w, a.h].into_iter().map(JValue::Int).chain([JValue::Bool(moved as u8)]).collect();
+            let r = env.call_method(host, "behind", "(IIIIZ)[B", &v)?.l()?;
+            if r.is_null() { Ok(vec![]) } else { env.convert_byte_array(JByteArray::from(r)) }
+        })?;
+        if rgba.len() != (a.w * a.h * 4) as usize {
+            return Ok(None);
+        }
+        for p in rgba.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+        }
+        Ok(Some((a, rgba)))
+    }
+}
+
+// ── 글꼴 ──
+
+#[link(name = "android")]
+unsafe extern "C" {
+    fn AFontMatcher_create() -> *mut c_void;
+    fn AFontMatcher_destroy(m: *mut c_void);
+    fn AFontMatcher_setLocales(m: *mut c_void, tags: *const c_char);
+    fn AFontMatcher_match(m: *const c_void, family: *const c_char, text: *const u16, len: u32, run: *mut u32) -> *mut c_void;
+    fn AFont_getFontFilePath(f: *const c_void) -> *const c_char;
+    fn AFont_getCollectionIndex(f: *const c_void) -> usize;
+    fn AFont_close(f: *mut c_void);
+}
+
+/// 이 휴대폰에서 한글을 그리는 글꼴. 바와 설정이 한 벌을 같이 쓴다.
+pub fn font() -> Option<(&'static [u8], u32)> {
+    static FONT: OnceLock<Option<(Vec<u8>, u32)>> = OnceLock::new();
+    let f = FONT.get_or_init(|| {
+        let word: Vec<u16> = "한글".encode_utf16().collect();
+        // SAFETY: 모두 살아 있는 글과 방금 받은 포인터이고, 길은 닫기 전에 옮겨 적는다.
+        let (path, index) = unsafe {
+            let m = AFontMatcher_create();
+            AFontMatcher_setLocales(m, c"ko-KR".as_ptr());
+            let f = AFontMatcher_match(m, c"sans-serif".as_ptr(), word.as_ptr(), word.len() as u32, std::ptr::null_mut());
+            AFontMatcher_destroy(m);
+            if f.is_null() {
+                return None;
+            }
+            let path = CStr::from_ptr(AFont_getFontFilePath(f)).to_string_lossy().into_owned();
+            let index = AFont_getCollectionIndex(f) as u32;
+            AFont_close(f);
+            (path, index)
+        };
+        std::fs::read(path).ok().map(|b| (b, index))
+    });
+    f.as_ref().map(|(b, i)| (b.as_slice(), *i))
+}

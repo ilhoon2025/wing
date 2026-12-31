@@ -1,12 +1,17 @@
 //! 화면 위쪽에 떠 있는 작은 바와, 화면에 짚어 주는 그림.
 use crate::act::Shape;
 use crate::agent::{self, Cmd, Mark, Mode, Shared, Who};
-use crate::config::{Config, Theme};
+use crate::config::Theme;
+#[cfg(not(target_os = "android"))]
 use crate::settings::Settings;
 use crate::glass::{self, Glass};
 use crate::motion::{self, back, ease, enter, rise, since, spring};
 use crate::{input, screen, sys};
-use eframe::egui::{self, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Key, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, Vec2, ViewportCommand as VC, pos2, vec2};
+#[cfg(not(target_os = "android"))]
+use crate::config::Config;
+use crate::gui::egui::{self, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Key, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, Vec2, pos2, vec2};
+#[cfg(not(target_os = "android"))]
+use crate::gui::egui::ViewportCommand as VC;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
@@ -22,6 +27,7 @@ pub const ON_ACCENT: Color32 = Color32::from_rgb(40, 16, 8);
 static FOCUS: AtomicBool = AtomicBool::new(false);
 static LEAVE: AtomicBool = AtomicBool::new(false);
 
+#[cfg(not(target_os = "android"))]
 pub fn already_running() -> bool {
     // 시험용 폴더를 쓰면 따로 켤 수 있다
     if std::env::var_os("WING_DIR").is_some() {
@@ -30,6 +36,7 @@ pub fn already_running() -> bool {
     sys::single()
 }
 
+#[cfg(not(target_os = "android"))]
 /// 화면을 찍을 때 이 창은 빠지게 한다. 명령을 보내면 화면을 다시 그리므로 막 떴을 때만 보낸다.
 pub fn protect(ctx: &egui::Context, sent: &mut u8) {
     if *sent < 3 {
@@ -38,6 +45,7 @@ pub fn protect(ctx: &egui::Context, sent: &mut u8) {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 /// 단축키: 앞에 있으면 숨기고, 아니면 불러서 바로 쓸 수 있게 한다.
 fn toggle() {
     if sys::visible() && sys::is_front() {
@@ -49,10 +57,23 @@ fn toggle() {
     }
 }
 
+/// 휴대폰의 날개를 눌러 바를 부른다.
+#[cfg(target_os = "android")]
+pub fn summon() {
+    LEAVE.store(false, Relaxed);
+    FOCUS.store(true, Relaxed);
+    sys::show(true);
+}
+
 pub fn style(ctx: &egui::Context, theme: Theme) {
     let mut fonts = FontDefinitions::default();
     if let Some((bytes, index)) = sys::font() {
-        fonts.font_data.insert("korean".into(), Arc::new(FontData { index, ..FontData::from_owned(bytes) }));
+        #[cfg(not(target_os = "android"))]
+        let font = FontData { index, ..FontData::from_owned(bytes) };
+        // 요즘 안드로이드의 글꼴은 굵기를 정하지 않으면 아주 가늘게 나온다
+        #[cfg(target_os = "android")]
+        let font = FontData { index, tweak: egui::FontTweak { coords: egui::epaint::text::VariationCoords::new([(b"wght", 400.0)]), ..Default::default() }, ..FontData::from_static(bytes) };
+        fonts.font_data.insert("korean".into(), Arc::new(font));
         for f in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(f).or_default().insert(0, "korean".into());
         }
@@ -212,17 +233,26 @@ fn status(v: &agent::View) -> String {
 }
 
 pub struct App {
+    #[cfg(not(target_os = "android"))]
     cfg: Config,
     view: Shared,
     tx: Sender<Cmd>,
     text: String,
     open: bool,
     seen: usize,
+    #[cfg(not(target_os = "android"))]
     settings: Option<Settings>,
+    #[cfg(not(target_os = "android"))]
     placed: bool,
+    /// 빈 곳을 잡고 끌기 시작했다
+    #[cfg(target_os = "android")]
+    pub grabbed: bool,
+    /// 할 일이 없어진 때와 그때의 말
+    #[cfg(target_os = "android")]
+    rest: (std::time::Instant, usize),
     /// 바가 지금 그려진 자리
     shape: Rect,
-    region: [i32; 4],
+    pub region: [i32; 4],
     /// 숨긴 뒤 다시 부르면 처음부터 등장한다
     gone: bool,
     born: u32,
@@ -233,18 +263,63 @@ pub struct App {
     old: usize,
     epoch: u32,
     errors: u32,
+    #[cfg(not(target_os = "android"))]
     drawn: u32,
     tip: bool,
+    #[cfg(not(target_os = "android"))]
     last: std::time::Instant,
     glass: Glass,
     /// 뒤가 어두워서 흰 글씨를 쓰는 중
     night: bool,
     drop: (Pos2, f32),
+    #[cfg(not(target_os = "android"))]
     hide: bool,
+    #[cfg(not(target_os = "android"))]
     protected: u8,
 }
 
 impl App {
+    #[cfg(target_os = "android")]
+    pub fn new(ctx: &egui::Context, theme: Theme, view: Shared, tx: Sender<Cmd>) -> Self {
+        style(ctx, theme);
+        Self { view, tx, text: String::new(), open: true, seen: 0, grabbed: false, rest: (std::time::Instant::now(), 0), shape: Rect::ZERO, region: [0; 4], gone: true, born: 0, sends: 0, flown: String::new(), opens: 0, old: 0, epoch: 0, errors: 0, tip: false, glass: Glass::new(ctx), night: true, drop: (Pos2::ZERO, 0.0) }
+    }
+
+    /// 휴대폰에서 한 장면.
+    #[cfg(target_os = "android")]
+    pub fn frame(&mut self, ui: &mut Ui) {
+        self.grabbed = ui.interact(self.shape, egui::Id::unique("move"), Sense::drag()).drag_started();
+        self.body(ui);
+        let (quiet, count, long) = {
+            let v = self.view.lock().unwrap_or_else(|e| e.into_inner());
+            (v.mode == Mode::Idle && !v.mic && v.confirm.is_none(), v.log.len(), v.log.last().map_or(0, |l| l.1.chars().count()))
+        };
+        // 답을 읽을 만큼 두었다가 날개로 접는다
+        let using = !self.text.is_empty() || ui.ctx().memory(|m| m.focused().is_some()) || ui.input(|i| i.pointer.any_down());
+        if !quiet || using || count != self.rest.1 || count == 0 {
+            self.rest = (std::time::Instant::now(), count);
+        } else if !self.gone {
+            let stay = std::time::Duration::from_millis(7000 + long as u64 * 70);
+            match stay.checked_sub(self.rest.0.elapsed()) {
+                Some(d) => ui.ctx().request_repaint_after(d),
+                None => {
+                    LEAVE.store(true, Relaxed);
+                    motion::tick(ui.ctx());
+                }
+            }
+        }
+    }
+
+    /// 바깥을 만졌을 때. 하는 일도 쓰던 글도 없으면 접는다.
+    #[cfg(target_os = "android")]
+    pub fn outside(&self) {
+        let quiet = self.view.lock().is_ok_and(|v| v.mode == Mode::Idle && !v.mic && v.confirm.is_none());
+        if quiet && self.text.is_empty() {
+            LEAVE.store(true, Relaxed);
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = Config::load();
         style(&cc.egui_ctx, cfg.theme);
@@ -302,17 +377,23 @@ impl App {
         self.send(Cmd::Stop);
     }
 
+    /// 바가 가장 넓을 때의 너비. 휴대폰에서는 화면만큼만
+    fn room(ctx: &egui::Context) -> f32 {
+        WIDTH.min(ctx.content_rect().width() - 20.0)
+    }
+
     /// 바의 너비. 평소엔 안내 글만큼 짧고, 쓰는 글이 길어지면 함께 늘어난다.
     fn wide(&self, ui: &Ui) -> f32 {
+        let most = Self::room(ui.ctx());
         let v = self.view.lock().unwrap_or_else(|e| e.into_inner());
         if v.confirm.is_some() || (self.open && !v.log.is_empty()) {
-            return WIDTH;
+            return most;
         }
         let long = |t: &str| ui.painter().layout_no_wrap(t.into(), TextStyle::Body.resolve(ui.style()), Color32::WHITE).size().x;
         let icons = 2 + !v.log.is_empty() as usize + (v.mode != Mode::Idle) as usize;
         let field = if self.text.is_empty() { long(hint(&v)) } else { long(&self.text).max(long(hint(&v))) };
         let line = long(&status(&v));
-        (field + 46.0 + icons as f32 * 44.0).max(line + 46.0).min(WIDTH - 24.0) + 24.0
+        (field + 46.0 + icons as f32 * 44.0).max(line + 46.0).min(most - 24.0) + 24.0
     }
 
     fn bar(&mut self, ui: &mut Ui) {
@@ -330,8 +411,17 @@ impl App {
                 self.send(Cmd::Mic(!mic));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let r = icon(ui, Icon::Gear, false, "설정", self.settings.is_some() as u8 as f32);
+                #[cfg(not(target_os = "android"))]
+                let shown = self.settings.is_some() as u8 as f32;
+                #[cfg(target_os = "android")]
+                let shown = 0.0;
+                let r = icon(ui, Icon::Gear, false, "설정", shown);
                 self.tip |= r.hovered();
+                #[cfg(target_os = "android")]
+                if r.clicked() {
+                    let _ = sys::call("open", "settings");
+                }
+                #[cfg(not(target_os = "android"))]
                 if r.clicked() {
                     self.settings = if self.settings.is_some() { None } else { Some(Settings::new(&self.cfg)) };
                 }
@@ -425,7 +515,7 @@ impl App {
                         Who::Me => {
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 Frame::NONE.fill(ui.visuals().faint_bg_color).corner_radius(12).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
-                                    ui.set_max_width(340.0);
+                                    ui.set_max_width(340f32.min(ui.available_width() * 0.86));
                                     ui.add(egui::Label::new(text).wrap());
                                 });
                             });
@@ -482,7 +572,7 @@ impl App {
             sys::hide();
         }
         let wide = self.wide(ui);
-        let w = spring(&ctx, id("w"), wide, 60.0, 300.0, 23.0).clamp(40.0, WIDTH + 24.0);
+        let w = spring(&ctx, id("w"), wide, 60.0, 300.0, 23.0).clamp(40.0, Self::room(&ctx) + 20.0);
         let glow = spring(&ctx, id("glow"), if busy || asks { 1.0 } else if mic { 0.55 + (level * 12.0).min(0.6) } else { 0.0 }, 0.0, 90.0, 16.0).max(0.0);
         // 문제가 생기면 고개를 젓고, 물어볼 때는 통 튄다
         let bad = since(&ctx, egui::Id::unique("bad"), errors);
@@ -497,7 +587,7 @@ impl App {
         if asks || self.sends > 0 {
             nudge.y = (hop * std::f32::consts::PI * 2.0).sin() * (1.0 - hop) * if asks { 9.0 } else { 4.0 };
         }
-        let top = pos2(WINDOW[0] / 2.0 + nudge.x, PAD - 80.0 * up + nudge.y);
+        let top = pos2(ctx.content_rect().center().x + nudge.x, PAD - 80.0 * up + nudge.y);
         // 줄어든 자리에 억지로 넣지 않도록 내용은 거의 다 자란 너비로 놓는다
         let inner = w.max(wide - 30.0) - 24.0;
         let room = Rect::from_min_size(pos2(top.x - inner / 2.0, top.y + 12.0), vec2(inner, 700.0));
@@ -570,6 +660,9 @@ impl App {
             see.max.y += 48.0;
             see = see.expand2(vec2(PAD, 0.0));
         }
+        // 비치는 창을 못 그리는 데스크톱에서는 바의 모양대로만 남긴다
+        #[cfg(target_os = "linux")]
+        let see = if sys::flat() { shape } else { see };
         let k = ctx.pixels_per_point();
         let region = [(see.left() * k).floor() as i32, (see.top() * k).floor() as i32, (see.right() * k).ceil() as i32, (see.bottom() * k).ceil() as i32];
         if region != self.region {
@@ -579,6 +672,7 @@ impl App {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     fn overlay(&mut self, ctx: &egui::Context) {
         let (marks, area) = {
             let v = self.view.lock().unwrap_or_else(|e| e.into_inner());
@@ -611,18 +705,23 @@ impl App {
                 protect(ui.ctx(), sent);
             }
             sys::no_border("Wing 표시");
-            let k = sys::unit(ui.ctx().pixels_per_point());
-            let at = |p: (i32, i32)| pos2((p.0 - area.x) as f32 / k, (p.1 - area.y) as f32 / k);
-            for (i, m) in marks.iter().enumerate() {
-                let p = enter(ui.ctx(), egui::Id::unique(("mark", drawn, i)), 0, 0.0, 0.9);
-                draw(ui, m, &at, k, p);
-            }
+            sketch(ui, &marks, area, drawn);
         });
     }
 }
 
+/// 화면에 짚어 주는 그림 모두. `drawn`이 바뀌면 처음부터 다시 그려진다.
+pub fn sketch(ui: &Ui, marks: &[Mark], area: screen::Rect, drawn: u32) {
+    let k = sys::unit(ui.ctx().pixels_per_point());
+    let at = |p: (i32, i32)| pos2((p.0 - area.x) as f32 / k, (p.1 - area.y) as f32 / k);
+    for (i, m) in marks.iter().enumerate() {
+        let p = enter(ui.ctx(), egui::Id::unique(("mark", drawn, i)), 0, 0.0, 0.9);
+        draw(ui, m, &at, k, p);
+    }
+}
+
 /// 모양을 확인할 때 쓰는 보기 상태.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(target_os = "android")))]
 fn demo(v: &mut crate::agent::View) {
     v.log = vec![
         (Who::Me, "이번 달 매출 표에서 합계를 구해서 맨 아래에 적어 줘".into()),
@@ -709,7 +808,7 @@ fn draw(ui: &Ui, m: &Mark, at: &dyn Fn((i32, i32)) -> Pos2, k: f32, p: f32) {
     paint.galley(r.min + vec2(12.0, 7.0), g, ink);
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(target_os = "android")))]
 impl App {
     /// 확인용: 글을 한 자씩 치고, 정한 때마다 실제로 그려진 그림을 시험 폴더에 남긴다.
     fn rehearse(&mut self, ctx: &egui::Context) {
@@ -768,6 +867,7 @@ impl App {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]

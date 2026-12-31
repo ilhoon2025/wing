@@ -2,7 +2,8 @@
 use anyhow::{Context as _, Result, bail};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use zbus::blocking::{Connection, Proxy};
+use std::time::Duration;
+use zbus::blocking::{Connection, Proxy, connection::Builder};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
 const NAME: &str = "org.freedesktop.secrets";
@@ -17,7 +18,8 @@ struct Vault {
 
 impl Vault {
     fn open() -> Result<Self> {
-        let bus = Connection::session()?;
+        // 보관함이 켜지다 멈춘 데스크톱에서 한없이 기다리지 않는다. 비밀번호를 묻는 창은 따로 기다린다
+        let bus = Builder::session()?.method_timeout(Duration::from_secs(8)).build()?;
         let p = Proxy::new(&bus, NAME, "/org/freedesktop/secrets", "org.freedesktop.Secret.Service")?;
         let (_, session): (OwnedValue, OwnedObjectPath) = p.call("OpenSession", &("plain", Value::from("")))?;
         drop(p);

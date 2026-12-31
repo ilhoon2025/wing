@@ -35,7 +35,6 @@ pub const SYSTEM: &str = "맥";
 pub const MODS: [&str; 3] = ["Control", "Option", "Shift"];
 pub const ENGINE_EXE: &str = "llama-server";
 pub const FILM: bool = true;
-pub const BACKDROP: bool = false;
 
 #[cfg(target_arch = "aarch64")]
 pub const ENGINE: File = File {
@@ -347,6 +346,19 @@ pub fn place_of_bar() -> Option<Rect> {
     listed(1 | 1 << 3, id as u32).into_iter().find(|i| i.id == id as u32).map(|i| i.area)
 }
 
+/// 유리가 쓰는 바의 자리. 실제 픽셀이다.
+pub fn glass_place() -> Option<Rect> {
+    let k = scale();
+    place_of_bar().map(|r| {
+        let px = |v: i32| (v as f64 * k).round() as i32;
+        Rect { x: px(r.x), y: px(r.y), w: px(r.w), h: px(r.h) }
+    })
+}
+
+fn scale() -> f64 {
+    SCALE.lock().unwrap_or_else(|e| e.into_inner()).max(0.5)
+}
+
 pub fn monitor_of_bar() -> i32 {
     0
 }
@@ -366,18 +378,30 @@ pub fn no_border(_: &str) {}
 
 pub fn round(_: &str) {}
 
-/// 화면을 이어받아 유리로 그리는 것은 윈도우에서만 한다.
+/// 유리 뒤의 화면. 바보다 아래에 있는 창만 찍는다. 자리는 실제 픽셀로 주고받는다.
 pub struct Source {
     pub mon: i32,
+    still: unix::Still,
 }
 
 impl Source {
-    pub fn open(_: i32) -> Result<Self> {
-        bail!("없음")
+    pub fn open(mon: i32) -> Result<Self> {
+        // SAFETY: 인자가 없는 함수다.
+        if !unsafe { CGPreflightScreenCaptureAccess() } {
+            bail!("화면을 볼 수 있게 허락받지 못했어요");
+        }
+        Ok(Self { mon, still: Default::default() })
     }
 
-    pub fn next(&mut self, _: Rect, _: bool) -> Result<Option<(Rect, Vec<u8>)>> {
-        Ok(None)
+    pub fn next(&mut self, want: Rect, moved: bool) -> Result<Option<(Rect, Vec<u8>)>> {
+        self.still.wait(moved);
+        let k = scale();
+        let w = bar().context("창이 없어요")?;
+        // SAFETY: 창 번호는 어느 스레드에서 읽어도 된다.
+        let id: isize = unsafe { msg_send![w, windowNumber] };
+        let at = CGRect { o: CGPoint { x: want.x as f64 / k, y: want.y as f64 / k }, w: want.w as f64 / k, h: want.h as f64 / k };
+        let px = shoot(at, 1 << 2, id as u32, want.w, want.h).context("화면을 찍지 못했어요")?;
+        Ok(self.still.changed(px, moved).map(|px| (want, px)))
     }
 }
 
@@ -395,20 +419,26 @@ pub fn monitors() -> Vec<Rect> {
 
 /// `area`를 `w`×`h` 크기의 BGRA로 찍는다. 우리 창은 찍히지 않게 해 두었다.
 pub fn grab(area: Rect, w: i32, h: i32) -> Result<Vec<u8>> {
+    // SAFETY: 인자가 없는 함수다.
+    if !unsafe { CGPreflightScreenCaptureAccess() } {
+        bail!("시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음에서 Wing을 켠 다음, Wing을 껐다 켜 주세요.");
+    }
+    shoot(area.into(), 1, 0, w, h).map_or_else(|| grab_file(area, w, h), Ok)
+}
+
+/// 창 목록 중 `which`에 드는 것만 찍는다.
+fn shoot(area: CGRect, which: u32, window: u32, w: i32, h: i32) -> Option<Vec<u8>> {
     type Shot = unsafe extern "C" fn(CGRect, u32, u32, u32) -> Ref;
     // SAFETY: 새 개발 도구에서는 빠졌지만 시스템에는 남아 있는 함수라 이름으로 찾는다. 없으면 null이다.
     unsafe {
-        if !CGPreflightScreenCaptureAccess() {
-            bail!("시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음에서 Wing을 켠 다음, Wing을 껐다 켜 주세요.");
-        }
         let f = dlsym(-2isize as _, c"CGWindowListCreateImage".as_ptr());
         if f.is_null() {
-            return grab_file(area, w, h);
+            return None;
         }
         let f: Shot = std::mem::transmute(f);
-        let img = f(area.into(), 1, 0, 0);
+        let img = f(area, which, window, 0);
         if img.is_null() {
-            return grab_file(area, w, h);
+            return None;
         }
         let mut px = vec![0u8; (w * h * 4) as usize];
         let space = CGColorSpaceCreateDeviceRGB();
@@ -423,7 +453,7 @@ pub fn grab(area: Rect, w: i32, h: i32) -> Result<Vec<u8>> {
         for p in px.as_chunks_mut::<4>().0 {
             p[3] = 255;
         }
-        Ok(px)
+        Some(px)
     }
 }
 

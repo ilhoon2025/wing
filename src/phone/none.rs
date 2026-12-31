@@ -4,6 +4,10 @@ pub mod cli {
     use anyhow::{Result, bail};
     use std::path::Path;
 
+    pub fn installed(_: &str) -> bool {
+        false
+    }
+
     pub fn helper(_: &str, _: &str, _: &Path, _: bool) -> Result<String> {
         bail!("휴대폰에서는 다른 AI에게 맡길 수 없어요.")
     }
@@ -17,6 +21,14 @@ pub mod local {
     use anyhow::{Result, bail};
 
     pub const GUIDE: &str = "";
+
+    pub struct Model;
+
+    pub fn ours(_: &str) -> Option<Model> {
+        None
+    }
+
+    pub fn remove(_: Model) {}
 
     pub struct Server {
         pub base: String,

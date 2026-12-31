@@ -41,7 +41,6 @@ pub const SYSTEM: &str = "시스템";
 pub const MODS: [&str; 3] = ["Ctrl", "Alt", "Shift"];
 pub const ENGINE_EXE: &str = "llama-server";
 pub const FILM: bool = true;
-pub const BACKDROP: bool = false;
 
 #[cfg(target_arch = "x86_64")]
 pub const ENGINE: File = File {
@@ -297,12 +296,28 @@ pub fn attach(cc: &eframe::CreationContext<'_>) {
             _ => 0,
         };
         BAR.store(id, Relaxed);
+        std::thread::spawn(stay_above);
     }
     // 도구 모음들이 접근성 정보를 내놓게 한다
     std::thread::spawn(tree::wake);
     if wayland() {
         eprintln!("{}", x().err().map(|e| e.to_string()).unwrap_or_default());
     }
+}
+
+/// 창 관리자는 아직 뜨지 않은 창의 부탁을 흘려듣는다. 뜬 다음에 한 번 더 부탁한다.
+fn stay_above() {
+    let Some((x, w)) = bar() else { return };
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(100));
+        if x.shown(w) {
+            break;
+        }
+    }
+    let above = x.atom("_NET_WM_STATE_ABOVE");
+    let e = ClientMessageEvent::new(32, w, x.atom("_NET_WM_STATE"), [1, above, 0, 1, 0]);
+    let _ = x.c.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, e);
+    let _ = x.c.sync();
 }
 
 fn bar() -> Option<(&'static X, u32)> {
@@ -358,16 +373,40 @@ pub fn monitor_of_bar() -> i32 {
     0
 }
 
+static SCALE: AtomicU32 = AtomicU32::new(100);
 static CLIP: Mutex<[i32; 4]> = Mutex::new([0; 4]);
 
 /// 창 크기는 그대로 두고 보이는 자리만 남긴다. 나머지 자리는 뒤에 있는 앱이 눌린다.
 pub fn clip(r: [i32; 4]) {
     *CLIP.lock().unwrap_or_else(|e| e.into_inner()) = r;
     let Some((x, w)) = bar() else { return };
-    let r = [clipped(r)];
+    let r = if flat() { rounded(clipped(r)) } else { vec![clipped(r)] };
     let _ = x.c.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, w, 0, 0, &r);
     let _ = x.c.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, w, 0, 0, &r);
     let _ = x.c.flush();
+}
+
+/// 화면 효과 관리자가 없어 비치는 창을 그릴 수 없는지.
+pub fn flat() -> bool {
+    static FLAT: LazyLock<bool> = LazyLock::new(|| {
+        let Some(x) = X11.as_ref() else { return false };
+        x.c.get_selection_owner(x.atom("_NET_WM_CM_S0")).ok().and_then(|r| r.reply().ok()).is_some_and(|r| r.owner == 0)
+    });
+    *FLAT
+}
+
+/// 모서리가 둥근 자리를 한 줄씩 잘라 만든다.
+fn rounded(r: Rectangle) -> Vec<Rectangle> {
+    let k = SCALE.load(Relaxed) as f32 / 100.0;
+    let round = (20.0 * k).min(r.height as f32 / 2.0).min(r.width as f32 / 2.0);
+    let cut = |y: f32| if y < round { round - (round * round - (round - y).powi(2)).sqrt() } else { 0.0 };
+    (0..r.height)
+        .map(|y| {
+            let at = y as f32 + 0.5;
+            let c = cut(at.min(r.height as f32 - at)).round() as u16;
+            Rectangle { x: r.x + c as i16, y: r.y + y as i16, width: (r.width - 2 * c).max(1), height: 1 }
+        })
+        .collect()
 }
 
 fn clipped([l, t, r, b]: [i32; 4]) -> Rectangle {
@@ -376,6 +415,7 @@ fn clipped([l, t, r, b]: [i32; 4]) -> Rectangle {
 
 /// 화면 좌표의 한 칸이 egui의 몇 점인지. 화면 좌표는 실제 픽셀이다.
 pub fn unit(scale: f32) -> f32 {
+    SCALE.store((scale * 100.0) as u32, Relaxed);
     scale
 }
 
@@ -383,18 +423,28 @@ pub fn no_border(_: &str) {}
 
 pub fn round(_: &str) {}
 
-/// 화면을 이어받아 유리로 그리는 것은 윈도우에서만 한다.
+/// 유리 뒤의 화면. 창마다 따로 그려 둔 그림을 바 아래까지만 쌓아서 얻는다.
 pub struct Source {
     pub mon: i32,
+    still: unix::Still,
 }
 
 impl Source {
-    pub fn open(_: i32) -> Result<Self> {
-        bail!("없음")
+    pub fn open(mon: i32) -> Result<Self> {
+        x()?;
+        if flat() {
+            bail!("화면 효과가 꺼져 있어요");
+        }
+        Ok(Self { mon, still: Default::default() })
     }
 
-    pub fn next(&mut self, _: Rect, _: bool) -> Result<Option<(Rect, Vec<u8>)>> {
-        Ok(None)
+    pub fn next(&mut self, want: Rect, moved: bool) -> Result<Option<(Rect, Vec<u8>)>> {
+        self.still.wait(moved);
+        let (x, w) = bar().context("창이 없어요")?;
+        let whole = x.area(x.root).context("화면 크기를 읽지 못했어요")?;
+        let Some(a) = crate::glass::cross(want, whole) else { return Ok(None) };
+        let px = under(x, &[x.outer(w)], true, a).context("뒤의 창을 읽지 못했어요")?;
+        Ok(self.still.changed(px, moved).map(|px| (a, px)))
     }
 }
 
@@ -421,7 +471,12 @@ pub fn grab(area: Rect, w: i32, h: i32) -> Result<Vec<u8>> {
     let own: Vec<(u32, Rect)> = x.stack().into_iter().filter(|w| x.own(*w) && x.shown(*w)).filter_map(|w| Some((x.outer(w), seen(x, w)?))).collect();
     for (_, r) in &own {
         if let Some(hole) = crate::glass::cross(*r, a) {
-            behind(x, &own, hole, a, &mut px);
+            let skip: Vec<u32> = own.iter().map(|o| o.0).collect();
+            let Some(fill) = under(x, &skip, false, hole) else { continue };
+            for y in 0..hole.h {
+                let (s, d) = ((y * hole.w * 4) as usize, (((y + hole.y - a.y) * a.w + hole.x - a.x) * 4) as usize);
+                px[d..d + (hole.w * 4) as usize].copy_from_slice(&fill[s..s + (hole.w * 4) as usize]);
+            }
         }
     }
     // 화면 밖으로 나간 부분은 검게 둔다
@@ -459,45 +514,65 @@ fn image(x: &X, d: u32, l: i32, t: i32, w: i32, h: i32) -> Option<Vec<u8>> {
     (r.data.len() >= (w * h * 4) as usize && r.depth >= 24).then_some(r.data)
 }
 
-/// 화면 효과 관리자가 창마다 따로 그려 둔 그림으로 `hole`을 다시 쌓는다. 관리자가 없으면 그대로 둔다.
-fn behind(x: &X, own: &[(u32, Rect)], hole: Rect, a: Rect, px: &mut [u8]) {
-    let Some(tree) = x.c.query_tree(x.root).ok().and_then(|r| r.reply().ok()) else { return };
-    let mut fill = vec![0u8; (hole.w * hole.h * 4) as usize];
-    let mut any = false;
-    for w in tree.children {
-        if own.iter().any(|o| o.0 == w) || !x.shown(w) {
-            continue;
+/// 화면 효과 관리자가 창마다 따로 그려 둔 그림으로 `hole`을 다시 쌓는다. `skip`의 창은 뺀다.
+/// `below`면 그 창보다 위에 있는 창도 뺀다. 관리자가 없으면 None.
+fn under(x: &X, skip: &[u32], below: bool, hole: Rect) -> Option<Vec<u8>> {
+    let mut tree = x.c.query_tree(x.root).ok()?.reply().ok()?.children;
+    if below && let Some(i) = tree.iter().position(|w| skip.contains(w)) {
+        tree.truncate(i);
+    }
+    tree.retain(|w| !skip.contains(w));
+    // 묻기를 한꺼번에 보내고 대답을 모아 받는다
+    let asked: Vec<_> = tree.iter().filter_map(|w| Some((*w, x.c.get_window_attributes(*w).ok()?, x.c.get_geometry(*w).ok()?))).collect();
+    let mut wins = vec![];
+    for (w, a, g) in asked {
+        let (Ok(a), Ok(g)) = (a.reply(), g.reply()) else { continue };
+        let r = Rect { x: g.x as i32, y: g.y as i32, w: g.width as i32, h: g.height as i32 };
+        if a.map_state == MapState::VIEWABLE
+            && a.class == WindowClass::INPUT_OUTPUT
+            && let Some(part) = crate::glass::cross(r, hole)
+        {
+            wins.push((w, r, g.depth, part));
         }
-        let Some(r) = x.area(w) else { continue };
-        let Some(part) = crate::glass::cross(r, hole) else { continue };
-        let Ok(id) = x.c.generate_id() else { return };
+    }
+    // 자리를 다 덮는 불투명한 창보다 아래는 볼 필요가 없다
+    let from = wins.iter().rposition(|w| w.2 != 32 && w.3 == hole);
+    let mut fill = from.is_none().then(|| wallpaper(x, hole)).flatten().unwrap_or_else(|| vec![40; (hole.w * hole.h * 4) as usize]);
+    let mut any = false;
+    for (w, r, depth, part) in wins.drain(from.unwrap_or(0)..) {
+        let id = x.c.generate_id().ok()?;
         if x.c.composite_name_window_pixmap(w, id).ok().and_then(|c| c.check().ok()).is_none() {
             continue;
         }
-        let depth = x.c.get_geometry(id).ok().and_then(|g| g.reply().ok()).map_or(24, |g| g.depth);
         let got = image(x, id, part.x - r.x, part.y - r.y, part.w, part.h);
         let _ = x.c.free_pixmap(id);
         let Some(got) = got else { continue };
         any = true;
+        let row = (part.w * 4) as usize;
         for y in 0..part.h {
-            for i in 0..part.w {
-                let s = ((y * part.w + i) * 4) as usize;
-                let d = (((y + part.y - hole.y) * hole.w + i + part.x - hole.x) * 4) as usize;
-                // 32비트 창은 투명한 만큼 뒤가 비친다
-                let left = if depth == 32 { 255 - got[s + 3] as u32 } else { 0 };
+            let s = &got[y as usize * row..][..row];
+            let d = (((y + part.y - hole.y) * hole.w + part.x - hole.x) * 4) as usize;
+            let d = &mut fill[d..d + row];
+            if depth != 32 {
+                d.copy_from_slice(s);
+                continue;
+            }
+            // 32비트 창은 투명한 만큼 뒤가 비친다
+            for (d, s) in d.as_chunks_mut::<4>().0.iter_mut().zip(s.as_chunks::<4>().0) {
+                let left = 255 - s[3] as u32;
                 for k in 0..3 {
-                    fill[d + k] = (got[s + k] as u32 + fill[d + k] as u32 * left / 255).min(255) as u8;
+                    d[k] = (s[k] as u32 + d[k] as u32 * left / 255).min(255) as u8;
                 }
             }
         }
     }
-    if !any {
-        return;
-    }
-    for y in 0..hole.h {
-        let (s, d) = ((y * hole.w * 4) as usize, (((y + hole.y - a.y) * a.w + hole.x - a.x) * 4) as usize);
-        px[d..d + (hole.w * 4) as usize].copy_from_slice(&fill[s..s + (hole.w * 4) as usize]);
-    }
+    any.then_some(fill)
+}
+
+/// 창이 하나도 없는 자리의 바탕 그림.
+fn wallpaper(x: &X, a: Rect) -> Option<Vec<u8>> {
+    let id = *x.list(x.root, "_XROOTPMAP_ID").first()?;
+    image(x, id, a.x, a.y, a.w, a.h)
 }
 
 // ── 창 ──

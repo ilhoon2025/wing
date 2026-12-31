@@ -3,8 +3,9 @@
 //! 받아 온 화면은 메모리에만 있고 저장하거나 보내지 않는다.
 use crate::screen;
 use anyhow::Result;
-use eframe::egui::{self, Color32, Rect, Vec2};
-use eframe::glow::{self, HasContext as _};
+use crate::gui::egui::{self, Color32, Rect, Vec2};
+use crate::gui::egui_glow;
+use crate::gui::glow::{self, HasContext as _};
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -64,9 +65,7 @@ impl Glass {
         let back = Arc::new(Mutex::new(Back::default()));
         let need = Arc::new(AtomicI32::new(200));
         let (b, n, ctx) = (back.clone(), need.clone(), ctx.clone());
-        if sys::BACKDROP {
-            std::thread::spawn(move || watch(&b, &n, &ctx));
-        }
+        std::thread::spawn(move || watch(&b, &n, &ctx));
         Self { back, need, gl: Default::default(), lum: Default::default() }
     }
 
@@ -75,7 +74,7 @@ impl Glass {
     }
 
     fn origin(&self) -> screen::Rect {
-        sys::place_of_bar().unwrap_or_default()
+        place().unwrap_or_default()
     }
 
     /// 바 바로 뒤의 평균 밝기와 어지러운 정도 (0~1).
@@ -104,7 +103,7 @@ impl Glass {
         // 자라는 동안 매번 크기를 바꾸지 않게 넉넉히 끊는다
         self.need.store(((look.shape.bottom() * k) as i32 / 160 + 1) * 160, Relaxed);
         let (back, gl, o) = (self.back.clone(), self.gl.clone(), self.origin());
-        let draw = move |info: egui::PaintCallbackInfo, painter: &eframe::egui_glow::Painter| {
+        let draw = move |info: egui::PaintCallbackInfo, painter: &egui_glow::Painter| {
             let mut slot = hold(&gl);
             // SAFETY: egui_glow가 이 그림판의 문맥을 켠 채로 부른다.
             let gl = slot.get_or_insert_with(|| unsafe { Gl::new(painter.gl()) }.map_err(|e| eprintln!("유리를 만들지 못했어요: {e}")));
@@ -112,11 +111,19 @@ impl Glass {
                 unsafe { g.draw(painter.gl(), &hold(&back), o, &look, info.pixels_per_point) };
             }
         };
-        egui::Shape::Callback(egui::PaintCallback { rect: Rect::from_min_size(egui::Pos2::ZERO, look_size(&self.origin(), 1.0)), callback: Arc::new(eframe::egui_glow::CallbackFn::new(draw)) })
+        egui::Shape::Callback(egui::PaintCallback { rect: Rect::from_min_size(egui::Pos2::ZERO, look_size(&self.origin(), 1.0)), callback: Arc::new(egui_glow::CallbackFn::new(draw)) })
     }
 }
 
 /// 창 전체를 덮는 넉넉한 크기. 실제 자리는 셰이더가 픽셀로 센다.
+/// 바의 자리를 실제 픽셀로. 맥만 화면 좌표가 픽셀이 아니다.
+fn place() -> Option<screen::Rect> {
+    #[cfg(target_os = "macos")]
+    return sys::glass_place();
+    #[cfg(not(target_os = "macos"))]
+    sys::place_of_bar()
+}
+
 fn look_size(o: &screen::Rect, k: f32) -> Vec2 {
     egui::vec2(o.w as f32 / k, o.h as f32 / k)
 }
@@ -133,6 +140,13 @@ pub fn inks(v: &mut egui::Visuals, dark: f32) {
     v.text_edit_bg_color = Some(Color32::TRANSPARENT);
     v.faint_bg_color = ink.gamma_multiply(0.13);
     v.error_fg_color = Color32::from_rgb(160, 20, 20).lerp_to_gamma(Color32::from_rgb(255, 168, 158), dark);
+}
+
+/// 휴대폰의 OpenGL ES는 첫 줄이 다르다
+fn dialect(src: &str) -> String {
+    let body = src.strip_prefix("#version 330 core").unwrap_or(src);
+    let head = if cfg!(target_os = "android") { "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;" } else { "#version 330 core" };
+    format!("{head}{body}")
 }
 
 const VERTEX: &str = "#version 330 core
@@ -231,7 +245,7 @@ impl Gl {
             let mut parts = vec![];
             for (kind, src) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)] {
                 let s = gl.create_shader(kind)?;
-                gl.shader_source(s, src);
+                gl.shader_source(s, &dialect(src));
                 gl.compile_shader(s);
                 if !gl.get_shader_compile_status(s) {
                     return Err(gl.get_shader_info_log(s));
@@ -302,7 +316,7 @@ fn watch(back: &Mutex<Back>, need: &AtomicI32, ctx: &egui::Context) {
     #[cfg(debug_assertions)]
     if let Some(img) = std::env::var("WING_BACK").ok().and_then(|p| image::open(p).ok()) {
         loop {
-            let r = sys::place_of_bar().unwrap_or_default();
+            let r = place().unwrap_or_default();
             let bgra = img.to_rgba8().pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
             let turn = hold(back).turn + 1;
             *hold(back) = Back { bgra, area: screen::Rect { x: r.x - MARGIN, y: r.y - MARGIN, w: img.width() as i32, h: img.height() as i32 }, turn };
@@ -328,7 +342,7 @@ fn watch(back: &Mutex<Back>, need: &AtomicI32, ctx: &egui::Context) {
             source = sys::Source::open(mon).ok();
             retry = Instant::now() + Duration::from_secs(2);
         }
-        let Some(r) = sys::place_of_bar() else { return };
+        let Some(r) = place() else { return };
         let want = screen::Rect { x: r.x - MARGIN, y: r.y - MARGIN, w: r.w + MARGIN * 2, h: r.h.min(need.load(Relaxed)) + MARGIN * 2 };
         let moved = want != last;
         let got = match &mut source {
@@ -348,7 +362,7 @@ fn watch(back: &Mutex<Back>, need: &AtomicI32, ctx: &egui::Context) {
         };
         // 화면은 그대로인데 창만 옮겼거나, 이어받기가 안 될 때는 직접 찍는다
         let got = match got {
-            None if moved || source.is_none() => {
+            None if cfg!(windows) && (moved || source.is_none()) => {
                 let m = screen::monitors().into_iter().find(|m| r.x + r.w / 2 >= m.x && r.x + r.w / 2 < m.x + m.w && r.y + r.h / 2 >= m.y && r.y + r.h / 2 < m.y + m.h);
                 m.and_then(|m| cross(want, m)).and_then(|a| screen::grab(a, a.w, a.h).ok().map(|p| (a, p)))
             }
