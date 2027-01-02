@@ -79,7 +79,8 @@ public final class WingService extends AccessibilityService {
         if (bar != null) bar.turned();
     }
 
-    boolean isMine() { return SystemClock.uptimeMillis() < mine; }
+    /** 그때의 만짐이 우리가 낸 것인지. 알림이 늦게 올 수 있어 지금이 아니라 만진 때로 본다. */
+    boolean isMine(long at) { return at < mine; }
 
     private int keyboardTop() {
         for (AccessibilityWindowInfo w : getWindows()) {
@@ -131,36 +132,94 @@ public final class WingService extends AccessibilityService {
 
     private static String kind(AccessibilityNodeInfo n) {
         String c = String.valueOf(n.getClassName());
-        if (n.isEditable()) return "입력칸";
-        if (n.isCheckable()) return c.contains("Radio") ? "선택" : "체크";
-        if (c.contains("SeekBar")) return "조절";
-        if (c.contains("Tab")) return "탭";
-        if (c.contains("Button")) return "단추";
-        return n.isClickable() || n.isLongClickable() ? "항목" : null;
+        if (n.isEditable()) return "edit";
+        if (n.isCheckable()) return c.contains("Radio") ? "radio" : "check";
+        if (c.contains("SeekBar")) return "slider";
+        if (c.contains("Tab")) return "tab";
+        if (c.contains("Spinner")) return "combo";
+        if (c.contains("Button")) return "button";
+        return n.isClickable() || n.isLongClickable() ? "item" : n.getText() != null && n.getText().length() > 0 ? "text" : null;
     }
 
-    private void walk(AccessibilityNodeInfo n, int max, Rect all, JSONArray out, int[] budget) throws Exception {
-        if (n == null || out.length() >= max || budget[0]-- <= 0 || !n.isVisibleToUser()) return;
-        String k = n.isEnabled() ? kind(n) : null;
-        if (k != null) {
+    /** 마지막으로 읽은 것들. 번호는 계속 늘어나서 옛 번호로 엉뚱한 것을 누르는 일이 없다 */
+    private final android.util.SparseArray<AccessibilityNodeInfo> held = new android.util.SparseArray<>();
+    private int count;
+
+    private static String state(AccessibilityNodeInfo n, String k) {
+        if (n.isCheckable()) return n.isChecked() ? (k.equals("radio") ? "selected" : "on") : k.equals("radio") ? "" : "off";
+        if (n.isSelected()) return "selected";
+        if (n.getActionList().contains(AccessibilityAction.ACTION_COLLAPSE)) return "open";
+        return n.getActionList().contains(AccessibilityAction.ACTION_EXPAND) ? "closed" : "";
+    }
+
+    /** left는 남은 {살펴볼 것, 누를 것, 글}의 수. named면 이미 이름에 들어간 글이라 따로 적지 않는다. */
+    private void walk(AccessibilityNodeInfo n, Rect all, JSONArray out, int[] left, boolean keep, boolean named) throws Exception {
+        if (n == null || left[1] <= 0 || left[0]-- <= 0 || !n.isVisibleToUser()) return;
+        String k = kind(n);
+        boolean text = "text".equals(k);
+        if (k != null && (text ? left[2] > 0 && !named : n.isEnabled())) {
             Rect r = new Rect();
             n.getBoundsInScreen(r);
             if (r.intersect(all) && r.width() > 4 && r.height() > 4) {
-                String t = name(n, 4);
-                if (!t.isEmpty() || k.equals("입력칸")) out.put(new JSONObject().put("kind", k).put("name", t).put("area", new JSONArray().put(r.left).put(r.top).put(r.width()).put(r.height())));
+                boolean edit = k.equals("edit");
+                String t = text ? word(n.getText()) : edit ? word(n.getContentDescription()) : name(n, 4);
+                if (edit && t.isEmpty()) t = word(n.getHintText());
+                if (!t.isEmpty() || edit) {
+                    left[text ? 2 : 1]--;
+                    JSONObject o = new JSONObject().put("kind", k).put("name", t).put("area", new JSONArray().put(r.left).put(r.top).put(r.width()).put(r.height()));
+                    if (edit && !n.isPassword()) o.put("value", word(have(n)));
+                    String s = state(n, k);
+                    if (!s.isEmpty()) o.put("state", s);
+                    if (n.isPassword()) o.put("password", true);
+                    if (n.isFocused() && edit) o.put("focus", true);
+                    if (keep && !text) { held.put(++count, n); o.put("id", count); }
+                    out.put(o);
+                }
             }
         }
-        for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), max, all, out, budget);
+        boolean inside = named || k != null && !text;
+        for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), all, out, left, keep, inside);
     }
 
-    String nodes(int max) throws Exception {
+    synchronized String nodes(int max, boolean keep) throws Exception {
         JSONArray out = new JSONArray();
-        int[] budget = {4000};
+        int[] left = {4000, max, max};
+        if (keep) held.clear();
+        // 안드로이드가 기억해 둔 옛 목록을 주는 일이 있어 비우고 새로 읽는다
+        if (Build.VERSION.SDK_INT >= 33) clearCache(); else setServiceInfo(getServiceInfo());
         for (AccessibilityWindowInfo w : getWindows()) {
             int t = w.getType();
             if (t == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY || t == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
-            walk(w.getRoot(), max, screen(), out, budget);
+            walk(w.getRoot(), screen(), out, left, keep, false);
         }
+        return out.toString();
+    }
+
+    /** 손가락을 대지 않고 앱에 바로 부탁한다. */
+    synchronized boolean press(int id, String what) {
+        AccessibilityNodeInfo n = held.get(id);
+        if (n == null || !n.refresh() || !n.isVisibleToUser()) return false;
+        // 직접 눌러도 안드로이드가 바깥을 만졌다고 알려 온다
+        mine = SystemClock.uptimeMillis() + 600;
+        switch (what) {
+            case "open": return n.performAction(AccessibilityAction.ACTION_EXPAND.getId());
+            case "close": return n.performAction(AccessibilityAction.ACTION_COLLAPSE.getId());
+            case "focus": return n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            case "select": if (n.performAction(AccessibilityNodeInfo.ACTION_SELECT)) return true;
+        }
+        return n.isClickable() && n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+    }
+
+    private static void words(AccessibilityNodeInfo n, int max, StringBuilder out, int[] left) {
+        if (n == null || out.length() >= max || left[0]-- <= 0 || n.isPassword()) return;
+        CharSequence t = n.getText() == null || n.isShowingHintText() ? n.getContentDescription() : n.getText();
+        if (t != null && t.length() > 0) out.append(t).append('\n');
+        for (int i = 0; i < n.getChildCount(); i++) words(n.getChild(i), max, out, left);
+    }
+
+    String page(int max) {
+        StringBuilder out = new StringBuilder();
+        words(getRootInActiveWindow(), max, out, new int[]{6000});
         return out.toString();
     }
 
@@ -169,7 +228,7 @@ public final class WingService extends AccessibilityService {
         long end = SystemClock.uptimeMillis() + ms;
         String was = null;
         while (true) {
-            String now = front() + nodes(60);
+            String now = front() + nodes(60, false);
             if (now.equals(was) && !now.endsWith("[]")) return "2";
             was = now;
             if (SystemClock.uptimeMillis() >= end) return now.contains("\"app\":\"\"") || getRootInActiveWindow() == null ? "0" : "1";

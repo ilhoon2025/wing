@@ -20,6 +20,7 @@ static NOTIFY: OnceLock<Box<dyn Fn(Event) + Send + Sync>> = OnceLock::new();
 
 pub enum Event {
     Hotkey,
+    Lens,
     Stop,
     HotkeyTaken,
 }
@@ -95,17 +96,22 @@ pub fn click(button: Button, count: u32) -> Result<()> {
     Ok(())
 }
 
-pub fn drag(path: &[(i32, i32)], ms: u64) -> Result<()> {
+pub fn drag(path: &[(i32, i32)], button: Button, ms: u64) -> Result<()> {
     let Some(&(x, y)) = path.first() else { return Ok(()) };
-    move_to(x, y, ms)?;
-    sys::button(Button::Left, true)?;
+    move_to(x, y, ms.min(250))?;
+    sys::button(button, true)?;
     std::thread::sleep(Duration::from_millis(60));
-    let each = (ms.max(150) / path.len().max(1) as u64).max(20);
+    let each = (ms.max(150) / (path.len() as u64 - 1).max(1)).max(8);
     let moved = path[1..].iter().try_for_each(|&(x, y)| move_to(x, y, each));
     std::thread::sleep(Duration::from_millis(60));
     // 중간에 멈춰도 단추는 꼭 뗀다
-    sys::button(Button::Left, false)?;
+    sys::button(button, false)?;
     moved
+}
+
+/// 그림의 획 하나. 점이 촘촘하니 빠르게 잇는다.
+pub fn stroke(path: &[(i32, i32)]) -> Result<()> {
+    drag(path, Button::Left, path.len() as u64 * 9)
 }
 
 /// 양수면 아래·오른쪽으로 `n`칸.

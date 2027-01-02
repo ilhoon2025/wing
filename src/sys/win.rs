@@ -5,7 +5,7 @@ use crate::config::Hotkey;
 use crate::glass::cross;
 use crate::input::{Button, Event, tell, touched};
 use crate::screen::{Point, Rect};
-use crate::uia::{Element, Spot, Window};
+use crate::uia::{Element, Spot, Touch, Window};
 use anyhow::{Context as _, Result, bail};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::os::windows::io::AsRawHandle;
@@ -34,13 +34,19 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, Interface, PWSTR, w};
+use windows::core::{BOOL, BSTR, HSTRING, Interface, PWSTR, w};
 use crate::local::File;
 
 /// AI에게 알려 주는 기기 이름과 이 기기만의 요령
 pub const DEVICE: &str = "윈도우 PC";
-pub const TIPS: &str = "키보드로 할 수 있으면 키보드를 먼저 쓴다: 단축키, tab과 방향키로 옮기기, enter, alt로 메뉴 열기, ctrl+l로 주소창, ctrl+f로 찾기, win으로 앱 찾기. open, window도 마우스보다 빠르면 쓴다.\n- 칸의 글을 바꿀 때는 그 칸을 누른 뒤 key ctrl+a, type 새 글 차례로 한다.";
-pub const NO_APP: &str = "key win 으로 시작 메뉴를 열고 이름을 검색해 보세요.";
+pub const KIND: &str = "Windows PC";
+pub const HINTS: &str = "Windows: the win key opens the start search, ctrl+l the address bar, ctrl+f find, alt+tab switches windows. Saving and opening files goes fastest by typing the full path into the file dialog.";
+pub const NO_APP: &str = "Press the win key and type its name to search";
+/// 단축키의 으뜸 키와 자주 쓰는 것들
+pub const MAIN: &str = "ctrl";
+pub const ALL: &str = "ctrl+a";
+pub const PASTE: &str = "ctrl+v";
+pub const BACK: &str = "alt+left";
 pub const SYSTEM: &str = "윈도우";
 pub const MODS: [&str; 3] = ["Ctrl", "Alt", "Shift"];
 pub const ENGINE_EXE: &str = "llama-server.exe";
@@ -101,7 +107,6 @@ pub fn calm() -> bool {
 }
 
 /// 배율과 상관없이 실제 픽셀로 다룬다.
-#[cfg(test)]
 pub fn sharp() {
     let _ = unsafe { windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
@@ -356,52 +361,156 @@ unsafe fn spot(e: &IUIAutomationElement) -> Spot {
     unsafe { Spot { name: e.CurrentName().map(|n| String::from_utf16_lossy(&n)).unwrap_or_default(), password: e.CurrentIsPassword().is_ok_and(|b| b.as_bool()) } }
 }
 
-const KINDS: [UIA_CONTROLTYPE_ID; 12] = [
+const KINDS: [UIA_CONTROLTYPE_ID; 13] = [
     UIA_SplitButtonControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId, UIA_MenuItemControlTypeId, UIA_TabItemControlTypeId, UIA_ListItemControlTypeId, UIA_TreeItemControlTypeId,
-    UIA_DataItemControlTypeId, UIA_CheckBoxControlTypeId, UIA_RadioButtonControlTypeId, UIA_ComboBoxControlTypeId, UIA_SliderControlTypeId,
+    UIA_DataItemControlTypeId, UIA_CheckBoxControlTypeId, UIA_RadioButtonControlTypeId, UIA_ComboBoxControlTypeId, UIA_SliderControlTypeId, UIA_TextControlTypeId,
 ];
+
+/// 앱 안의 것 하나를 붙잡아 둔 손잡이.
+#[derive(Clone, Debug, Default)]
+pub struct Grip(Option<IUIAutomationElement>);
+
+// SAFETY: 이 객체는 MTA에서 만들었고, 쓸 때도 MTA에 들어간 스레드에서만 부른다.
+unsafe impl Send for Grip {}
+// SAFETY: 위와 같다. MTA 객체는 여러 스레드에서 함께 불러도 된다.
+unsafe impl Sync for Grip {}
+
+/// 마우스를 움직이지 않고 누르거나 쓴다. 앱이 그 방법을 모르면 false.
+pub fn touch(g: &Grip, what: &Touch) -> bool {
+    if g.0.is_none() {
+        return false;
+    }
+    let (g, what) = (g.clone(), what.clone());
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        // SAFETY: COM을 이 스레드에서 초기화한 뒤에만 부른다.
+        let r = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let g = g;
+            g.0.as_ref().is_some_and(|e| reach(e, &what).is_ok())
+        };
+        let _ = tx.send(r);
+    });
+    // 누르자마자 창이 뜨면 앱이 그 창이 닫힐 때까지 답하지 않는다. 이미 눌린 것이다
+    !matches!(rx.recv_timeout(Duration::from_millis(900)), Ok(false))
+}
+
+unsafe fn reach(e: &IUIAutomationElement, what: &Touch) -> windows::core::Result<()> {
+    unsafe {
+        let select = || e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|p| p.Select());
+        let toggle = || e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId).and_then(|p| p.Toggle());
+        let unfold = |open: bool| e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).and_then(|p| if open { p.Expand() } else { p.Collapse() });
+        match what {
+            Touch::Press if e.CurrentControlType()? == UIA_EditControlTypeId => e.SetFocus(),
+            Touch::Press => e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).and_then(|p| p.Invoke()).or_else(|_| toggle()).or_else(|_| select()).or_else(|_| {
+                let p = e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)?;
+                if p.CurrentExpandCollapseState()? == ExpandCollapseState_Expanded { p.Collapse() } else { p.Expand() }
+            }),
+            Touch::Toggle => toggle(),
+            Touch::Select => select(),
+            Touch::Expand(open) => unfold(*open),
+            Touch::Focus => e.SetFocus(),
+        }
+    }
+}
+
+/// 창 안의 글 전부. 화면 밖으로 밀려난 것까지 읽는다.
+pub fn page(hwnd: isize, max: usize) -> String {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        // SAFETY: COM을 이 스레드에서 초기화하고 객체도 여기서만 쓴다.
+        let t = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            read_page(HWND(hwnd as _), max)
+        };
+        let _ = tx.send(t.unwrap_or_default());
+    });
+    rx.recv_timeout(Duration::from_secs(4)).unwrap_or_default()
+}
+
+unsafe fn read_page(h: HWND, max: usize) -> windows::core::Result<String> {
+    unsafe {
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let root = uia.ElementFromHandle(h)?;
+        let doc = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_DocumentControlTypeId.0))?;
+        let seen = uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
+        for e in [root.FindFirst(TreeScope_Descendants, &uia.CreateAndCondition(&doc, &seen)?), uia.GetFocusedElement()].into_iter().flatten() {
+            if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+                let t = p.DocumentRange()?.GetText(max as i32)?;
+                if t.len() > 1 && !e.CurrentIsPassword()?.as_bool() {
+                    return Ok(String::from_utf16_lossy(&t));
+                }
+            }
+        }
+        Ok(String::new())
+    }
+}
 
 unsafe fn list(uia: &IUIAutomation, window: HWND, max: usize) -> windows::core::Result<Vec<Element>> {
     unsafe {
         let cache = uia.CreateCacheRequest()?;
-        for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_IsEnabledPropertyId] {
+        for p in [
+            UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_IsEnabledPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_IsPasswordPropertyId,
+            UIA_HelpTextPropertyId, UIA_ValueValuePropertyId, UIA_ToggleToggleStatePropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_SelectionItemIsSelectedPropertyId,
+        ] {
             cache.AddProperty(p)?;
         }
-        // 누를 수 있는 종류만 앱 쪽에서 골라 보내게 한다. 다 받아서 거르면 웹 페이지에서 몇 배 느리다.
+        // 쓸모 있는 종류만 앱 쪽에서 골라 보내게 한다. 다 받아서 거르면 웹 페이지에서 몇 배 느리다.
         let mut want = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_ButtonControlTypeId.0))?;
         for kind in KINDS {
             want = uia.CreateOrCondition(&want, &uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0))?)?;
         }
         let seen = uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
         let all = uia.ElementFromHandle(window)?.FindAllBuildCache(TreeScope_Descendants, &uia.CreateAndCondition(&seen, &want)?, &cache)?;
+        let neat = |s: &[u16], n: usize| -> String { String::from_utf16_lossy(s).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect() };
         let mut out: Vec<Element> = Vec::new();
+        let (mut live, mut words) = (0, 0);
         for i in 0..all.Length()?.min(3000) {
             let e = all.GetElement(i)?;
             let kind = match e.CachedControlType()? {
-                UIA_ButtonControlTypeId | UIA_SplitButtonControlTypeId => "단추",
-                UIA_EditControlTypeId => "입력칸",
-                UIA_HyperlinkControlTypeId => "링크",
-                UIA_MenuItemControlTypeId => "메뉴",
-                UIA_TabItemControlTypeId => "탭",
-                UIA_ListItemControlTypeId | UIA_TreeItemControlTypeId | UIA_DataItemControlTypeId => "항목",
-                UIA_CheckBoxControlTypeId => "체크",
-                UIA_RadioButtonControlTypeId => "선택",
-                UIA_ComboBoxControlTypeId => "펼침",
-                UIA_SliderControlTypeId => "조절",
-                _ => continue,
+                UIA_ButtonControlTypeId | UIA_SplitButtonControlTypeId => "button",
+                UIA_EditControlTypeId => "edit",
+                UIA_HyperlinkControlTypeId => "link",
+                UIA_MenuItemControlTypeId => "menu",
+                UIA_TabItemControlTypeId => "tab",
+                UIA_ListItemControlTypeId | UIA_TreeItemControlTypeId | UIA_DataItemControlTypeId => "item",
+                UIA_CheckBoxControlTypeId => "check",
+                UIA_RadioButtonControlTypeId => "radio",
+                UIA_ComboBoxControlTypeId => "combo",
+                UIA_SliderControlTypeId => "slider",
+                _ => "text",
             };
-            if e.CachedIsOffscreen()?.as_bool() || !e.CachedIsEnabled()?.as_bool() {
+            let count = if kind == "text" { &mut words } else { &mut live };
+            if *count >= max || e.CachedIsOffscreen()?.as_bool() || !e.CachedIsEnabled()?.as_bool() {
                 continue;
             }
             let area: Rect = e.CachedBoundingRectangle()?.into();
-            let name: String = String::from_utf16_lossy(&e.CachedName()?).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(50).collect();
-            if area.w < 4 || area.h < 4 || (name.is_empty() && kind != "입력칸") {
+            let mut name = neat(&e.CachedName()?, 120);
+            if name.is_empty() {
+                name = neat(&e.CachedHelpText()?, 60);
+            }
+            if area.w < 4 || area.h < 4 || (name.is_empty() && kind != "edit") {
                 continue;
             }
-            out.push(Element { kind, name, area });
-            if out.len() == max {
-                break;
-            }
+            let num = |p| e.GetCachedPropertyValue(p).ok().and_then(|v| i32::try_from(&v).ok());
+            let password = e.CachedIsPassword()?.as_bool();
+            let value = if password || !matches!(kind, "edit" | "combo" | "slider") { String::new() } else { e.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| neat(&b, 120)).unwrap_or_default() };
+            let state = match kind {
+                "check" | "button" => match num(UIA_ToggleToggleStatePropertyId) {
+                    Some(1) => "on",
+                    Some(0) if kind == "check" => "off",
+                    _ => "",
+                },
+                "tab" | "radio" | "item" if e.GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId).ok().is_some_and(|v| bool::try_from(&v).unwrap_or(false)) => "selected",
+                "menu" | "combo" | "item" => match num(UIA_ExpandCollapseExpandCollapseStatePropertyId) {
+                    Some(1) => "open",
+                    Some(0) => "closed",
+                    _ => "",
+                },
+                _ => "",
+            };
+            *count += 1;
+            out.push(Element { kind, name, area, value, state, focus: e.CachedHasKeyboardFocus()?.as_bool(), password, grip: Grip(Some(e)) });
         }
         Ok(out)
     }
@@ -457,6 +566,30 @@ pub fn windows() -> Vec<Window> {
         let _ = EnumWindows(Some(each), LPARAM(&mut list as *mut _ as isize));
     }
     list
+}
+
+/// 창을 내리거나 키우거나 닫는다.
+pub fn window(hwnd: isize, what: &str) -> bool {
+    let h = HWND(hwnd as _);
+    unsafe {
+        match what {
+            "minimize" => ShowWindowAsync(h, SW_MINIMIZE).as_bool(),
+            "maximize" => ShowWindowAsync(h, SW_MAXIMIZE).as_bool(),
+            "restore" => ShowWindowAsync(h, SW_RESTORE).as_bool(),
+            "close" => PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok(),
+            _ => false,
+        }
+    }
+}
+
+/// 위의 방법이 안 통할 때 쓰는 키
+pub fn window_key(what: &str) -> Option<&'static str> {
+    Some(match what {
+        "minimize" => "win+down",
+        "maximize" => "win+up",
+        "close" => "alt+f4",
+        _ => return None,
+    })
 }
 
 pub fn focus(name: &str) -> Option<String> {
@@ -597,6 +730,42 @@ pub fn unstick() {
     }
 }
 
+/// 사용자가 이 키를 지금 누르고 있는지.
+pub fn pressed(vk: u16) -> bool {
+    unsafe { GetAsyncKeyState(vk as i32) < 0 }
+}
+
+/// 컴퓨터를 켤 때 함께 켤지 정하거나 알아본다.
+pub fn at_login(set: Option<bool>) -> bool {
+    const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    let reg = |args: &[&str]| quiet(Command::new("reg").args(args)).output().is_ok_and(|o| o.status.success());
+    match (set, std::env::current_exe()) {
+        (Some(true), Ok(me)) => reg(&["add", RUN, "/v", "Wing", "/t", "REG_SZ", "/d", &format!("\"{}\"", me.display()), "/f"]),
+        (Some(_), _) => {
+            reg(&["delete", RUN, "/v", "Wing", "/f"]);
+            false
+        }
+        _ => reg(&["query", RUN, "/v", "Wing"]),
+    }
+}
+
+/// 창 없이 돌 때 사용자에게 묻는다.
+pub fn sure(text: &str) -> bool {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Wing"), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
+}
+
+/// 명령창에서 불렀으면 그 창에 글을 쓴다.
+pub fn console() {
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
+    unsafe {
+        // 다른 프로그램이 넘겨준 통로가 있으면 그대로 쓴다
+        if GetStdHandle(STD_OUTPUT_HANDLE).is_ok_and(|h| !h.is_invalid() && !h.0.is_null()) {
+            return;
+        }
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 /// 단축키와 사용자 입력을 지켜보는 스레드.
 pub fn watch(hotkey: Hotkey) {
     std::thread::spawn(move || unsafe {
@@ -606,7 +775,10 @@ pub fn watch(hotkey: Hotkey) {
                 mods |= m;
             }
         }
-        if RegisterHotKey(None, 1, mods, hotkey.vk as u32).is_err() {
+        if hotkey.vk != 0 {
+            let _ = RegisterHotKey(None, 2, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 0x4C);
+        }
+        if hotkey.vk != 0 && RegisterHotKey(None, 1, mods, hotkey.vk as u32).is_err() {
             tell(Event::HotkeyTaken);
         }
         let _keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0);
@@ -614,7 +786,7 @@ pub fn watch(hotkey: Hotkey) {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_HOTKEY {
-                tell(Event::Hotkey);
+                tell(if msg.wParam.0 == 2 { Event::Lens } else { Event::Hotkey });
             }
         }
     });

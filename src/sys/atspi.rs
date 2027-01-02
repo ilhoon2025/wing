@@ -1,6 +1,6 @@
 //! 리눅스 앱의 단추와 입력칸 (AT-SPI).
 use crate::screen::Rect;
-use crate::uia::{Element, Spot};
+use crate::uia::{Element, Spot, Touch};
 use anyhow::Result;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -85,26 +85,82 @@ impl Tree {
         None
     }
 
-    fn walk(&self, r: &Ref, look: &Look, max: usize, depth: u32, out: &mut Vec<Element>) {
-        if out.len() >= max || depth > 60 || self.late() {
+    /// 입력칸에 적힌 글.
+    fn written(&self, r: &Ref) -> String {
+        let s: String = self.on(r, "org.a11y.atspi.Text").and_then(|p| Ok(p.call("GetText", &(0i32, 400i32))?)).unwrap_or_default();
+        s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect()
+    }
+
+    /// `count`는 지금까지 찾은 (누를 것, 글)의 수
+    fn walk(&self, r: &Ref, look: &Look, max: usize, depth: u32, count: &mut (usize, usize), out: &mut Vec<Element>) {
+        if count.0 >= max || depth > 60 || self.late() {
             return;
         }
         let state = self.state(r);
-        if depth > 0 && state & 1 << SHOWING == 0 {
+        let is = |bit: u32| state & 1 << bit != 0;
+        if depth > 0 && !is(SHOWING) {
             return;
         }
-        if let Some(kind) = kind(self.role(r), state)
-            && state & 1 << SENSITIVE != 0
+        let role = self.role(r);
+        if let Some(kind) = kind(role, state)
+            && (is(SENSITIVE) || kind == "text")
+            && (kind != "text" || count.1 < max)
             && let Some(a) = self.area(r)
         {
-            let name = self.label(r);
-            if !name.is_empty() || kind == "입력칸" {
-                out.push(Element { kind, name, area: Rect { x: a.x + look.2.x, y: a.y + look.2.y, ..a } });
+            let mut name = if kind == "text" { self.name(r) } else { self.label(r) };
+            if kind == "text" && name.is_empty() && matches!(role, 61 | 73 | 83) {
+                name = self.written(r);
+            }
+            if !name.is_empty() || kind == "edit" {
+                if kind == "text" { count.1 += 1 } else { count.0 += 1 }
+                let password = role == PASSWORD;
+                let value = if kind == "edit" && !password { self.written(r) } else { String::new() };
+                let state = match kind {
+                    "check" | "button" if is(CHECKED) || is(PRESSED) => "on",
+                    "check" => "off",
+                    "radio" if is(CHECKED) => "selected",
+                    "tab" | "item" if is(SELECTED) => "selected",
+                    "menu" | "combo" | "item" if is(EXPANDED) => "open",
+                    "menu" | "combo" | "item" if is(EXPANDABLE) => "closed",
+                    _ => "",
+                };
+                out.push(Element { kind, name, area: Rect { x: a.x + look.2.x, y: a.y + look.2.y, ..a }, value, state, focus: is(FOCUSED), password, grip: Grip(Some(r.clone())) });
             }
         }
         for k in self.kids(r) {
-            self.walk(&k, look, max, depth + 1, out);
+            self.walk(&k, look, max, depth + 1, count, out);
         }
+    }
+
+    /// 창 안의 글을 차례로 모은다.
+    fn words(&self, r: &Ref, max: usize, depth: u32, out: &mut String) {
+        if out.len() >= max || depth > 60 || self.late() {
+            return;
+        }
+        let role = self.role(r);
+        if role == PASSWORD {
+            return;
+        }
+        if matches!(role, 29 | 61 | 73 | 83 | 88 | 116) {
+            let t: String = self.on(r, "org.a11y.atspi.Text").and_then(|p| Ok(p.call("GetText", &(0i32, -1i32))?)).unwrap_or_default();
+            // 안에 든 것의 자리를 나타내는 글자만 있으면 안쪽을 읽는다
+            if t.chars().any(|c| c != '\u{fffc}' && !c.is_whitespace()) && !t.contains('\u{fffc}') {
+                out.push_str(&t);
+                out.push('\n');
+                return;
+            }
+        }
+        for k in self.kids(r) {
+            self.words(&k, max, depth + 1, out);
+        }
+    }
+
+    fn act(&self, r: &Ref) -> Result<bool> {
+        Ok(self.on(r, "org.a11y.atspi.Action")?.call("DoAction", &(0i32))?)
+    }
+
+    fn grab(&self, r: &Ref) -> Result<bool> {
+        Ok(self.on(r, COMPONENT)?.call("GrabFocus", &())?)
     }
 
     /// 이름이 없는 단추는 안에 든 글이 이름이다.
@@ -134,25 +190,72 @@ impl Tree {
 }
 
 const ACTIVE: u32 = 1;
+const CHECKED: u32 = 4;
 const EDITABLE: u32 = 7;
+const EXPANDABLE: u32 = 9;
+const EXPANDED: u32 = 10;
 const FOCUSED: u32 = 12;
+const PRESSED: u32 = 20;
+const SELECTED: u32 = 23;
 const SENSITIVE: u32 = 24;
 const SHOWING: u32 = 25;
 
 fn kind(role: u32, state: u64) -> Option<&'static str> {
     Some(match role {
-        43 | 62 | 129 => "단추",
-        PASSWORD | 79 | 60 => "입력칸",
-        61 | 73 if state & 1 << EDITABLE != 0 => "입력칸",
-        88 => "링크",
-        37 => "탭",
-        32 | 33 | 35 | 56 | 91 => "항목",
-        7 | 8 => "체크",
-        44 | 45 => "선택",
-        11 => "선택",
-        51 | 52 => "조절",
+        43 | 62 | 129 => "button",
+        PASSWORD | 79 | 60 => "edit",
+        61 | 73 if state & 1 << EDITABLE != 0 => "edit",
+        88 => "link",
+        37 => "tab",
+        33 | 35 => "menu",
+        32 | 56 | 91 => "item",
+        7 | 8 => "check",
+        44 | 45 => "radio",
+        11 => "combo",
+        51 | 52 => "slider",
+        29 | 61 | 73 | 83 | 116 => "text",
         _ => return None,
     })
+}
+
+/// 앱 안의 것 하나를 가리키는 손잡이.
+#[derive(Clone, Debug, Default)]
+pub struct Grip(Option<Ref>);
+
+/// 마우스를 움직이지 않고 누르거나 쓴다. 앱이 그 방법을 모르면 false.
+pub fn touch(g: &Grip, what: &Touch) -> bool {
+    let (Some(r), what) = (g.0.clone(), what.clone()) else { return false };
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let go = || -> Result<bool> {
+            let t = Tree::open(Duration::from_millis(900))?;
+            let state = t.state(&r);
+            Ok(match what {
+                Touch::Press if kind(t.role(&r), state) == Some("edit") => t.grab(&r)?,
+                Touch::Expand(open) if (state & 1 << EXPANDED != 0) == open => true,
+                Touch::Press | Touch::Toggle | Touch::Select | Touch::Expand(_) => t.act(&r)?,
+                Touch::Focus => t.grab(&r)?,
+            })
+        };
+        let _ = tx.send(go().unwrap_or(false));
+    });
+    // 답이 늦는 것은 누른 일로 창이 떠서 앱이 바쁜 것이다
+    !matches!(rx.recv_timeout(Duration::from_millis(900)), Ok(false))
+}
+
+/// 창 안의 글 전부. 화면 밖으로 밀려난 것까지 읽는다.
+pub fn page(look: Look, max: usize) -> String {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut out = String::new();
+        if let Ok(t) = Tree::open(Duration::from_millis(3500))
+            && let Some(w) = t.window(&look)
+        {
+            t.words(&w, max, 0, &mut out);
+        }
+        let _ = tx.send(out);
+    });
+    rx.recv_timeout(Duration::from_secs(4)).unwrap_or_default()
 }
 
 /// 여러 창의 단추를 동시에 읽는다. 제때 읽은 데까지만 돌려준다.
@@ -166,7 +269,7 @@ pub fn elements(windows: Vec<(u32, String, Rect, usize)>, wait: Duration) -> Vec
             if let Ok(t) = Tree::open(wait.mul_f32(0.8)) {
                 let look = (pid, title, area);
                 if let Some(w) = t.window(&look) {
-                    t.walk(&w, &look, max, 0, &mut out);
+                    t.walk(&w, &look, max, 0, &mut (0, 0), &mut out);
                 }
             }
             let _ = tx.send((i, out));

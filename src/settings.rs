@@ -40,6 +40,18 @@ pub struct Settings {
     picking: Option<Receiver<Option<std::path::PathBuf>>>,
     trouble: Option<String>,
     fact: String,
+    #[cfg(not(target_os = "android"))]
+    login: bool,
+    /// 이 기기에 있는 다른 AI 앱과, Wing이 올라가 있는지
+    #[cfg(not(target_os = "android"))]
+    apps: Vec<(&'static crate::connect::App, bool)>,
+    /// 뒤에서 하는 일과 그 결과
+    #[cfg(not(target_os = "android"))]
+    job: Option<Receiver<(String, Option<crate::update::New>)>>,
+    #[cfg(not(target_os = "android"))]
+    note: String,
+    #[cfg(not(target_os = "android"))]
+    new: Option<crate::update::New>,
     /// 글자를 칠 때마다 저장하지 않고 칸을 떠날 때 저장한다
     dirty: bool,
     protected: u8,
@@ -153,6 +165,16 @@ impl Settings {
             picking: None,
             trouble: None,
             fact: String::new(),
+            #[cfg(not(target_os = "android"))]
+            login: sys::at_login(None),
+            #[cfg(not(target_os = "android"))]
+            apps: Self::apps(),
+            #[cfg(not(target_os = "android"))]
+            job: None,
+            #[cfg(not(target_os = "android"))]
+            note: String::new(),
+            #[cfg(not(target_os = "android"))]
+            new: None,
             dirty: false,
             protected: 0,
             fresh: 0,
@@ -647,6 +669,12 @@ impl Settings {
             ui.label(RichText::new("묻지 않고 전부 해요. 보내기, 삭제, 결제, 비밀번호 입력도요. 멈추려면 ".to_owned() + if cfg!(target_os = "android") { "화면을 만지세요" } else { "Esc 두 번" }).color(ui.visuals().warn_fg_color));
         }
         ui.add_space(8.0);
+        #[cfg(not(target_os = "android"))]
+        {
+            out.changed |= switch(ui, &mut self.cfg.free_mouse, "내 마우스는 그대로 두고 조작하기");
+        }
+        out.changed |= switch(ui, &mut self.cfg.early, "말이 끝나기 전에 분명한 일부터 시작하기");
+        ui.add_space(8.0);
         ui.label(RichText::new("항상 지킬 규칙").weak());
         let r = ui.add(TextEdit::multiline(&mut self.cfg.instructions).hint_text("예: 브라우저는 항상 크롬을 써").desired_rows(5).desired_width(f32::INFINITY));
         self.dirty |= r.changed();
@@ -716,6 +744,13 @@ impl Settings {
                 }
             });
         });
+        #[cfg(not(target_os = "android"))]
+        {
+            out.changed |= switch(ui, &mut self.cfg.wake, "‘헤이 윙’ 하고 부르면 듣기");
+            if self.cfg.wake {
+                ui.label(RichText::new("마이크가 계속 켜져 있어요. 들은 소리는 이 기기 안에서만 알아듣고 저장하지 않아요.").weak());
+            }
+        }
         out.changed |= switch(ui, &mut self.cfg.raw_voice, "실시간 AI에는 받아쓰지 않고 목소리를 그대로 보내기");
         ui.horizontal(|ui| {
             ui.label("말이 없으면 마이크 끄기");
@@ -725,9 +760,69 @@ impl Settings {
         });
         #[cfg(not(target_os = "android"))]
         self.hotkey(ui, out);
+        #[cfg(not(target_os = "android"))]
+        self.more(ui);
         ui.add_space(16.0);
         if ui.button("Wing 끄기").clicked() {
             out.quit = true;
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn apps() -> Vec<(&'static crate::connect::App, bool)> {
+        crate::connect::APPS.iter().filter_map(|a| Some((a, crate::connect::state(a.id)?))).collect()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn more(&mut self, ui: &mut Ui) {
+        ui.add_space(8.0);
+        if switch(ui, &mut self.login, &format!("{} 켤 때 함께 켜기", sys::SYSTEM)) {
+            self.login = sys::at_login(Some(self.login));
+        }
+        ui.add_space(8.0);
+        ui.label("다른 AI 채팅에 연결 (MCP)");
+        ui.label(RichText::new("켜면 그 채팅에서 “Wing으로 화면 봐 줘”처럼 시킬 수 있어요.").weak());
+        let free = self.job.is_none();
+        for (app, on) in &mut self.apps {
+            if ui.add_enabled_ui(free, |ui| switch(ui, on, app.name)).inner {
+                let (id, on) = (app.id, *on);
+                self.note.clear();
+                self.job = Some(Self::later(ui.ctx(), move || (crate::connect::set(id, on).unwrap_or_else(|e| format!("{e:#}")), None)));
+            }
+        }
+        if ui.button("연결 글 복사").on_hover_text("목록에 없는 앱의 MCP 설정에 붙여 넣으세요").clicked() {
+            self.note = match crate::connect::snippet() {
+                Ok(t) => {
+                    ui.copy_text(t);
+                    "복사했어요. 그 앱의 MCP 설정에 붙여 넣으세요.".into()
+                }
+                Err(e) => format!("{e:#}"),
+            };
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new(format!("버전 {}", env!("CARGO_PKG_VERSION"))).weak());
+        if let Some((t, new)) = self.job.as_ref().and_then(|j| j.try_recv().ok()) {
+            (self.job, self.note, self.new) = (None, t, new);
+            self.apps = Self::apps();
+        }
+        ui.horizontal(|ui| {
+            if self.job.is_some() {
+                ui.spinner();
+            } else if let Some(new) = self.new.clone() {
+                if ui.add(primary(&format!("{} 받기", new.version))).clicked() {
+                    self.job = Some(Self::later(ui.ctx(), move || (crate::update::install(&new).unwrap_or_else(|e| format!("{e:#}")), None)));
+                }
+            } else if ui.button("새 버전 확인").clicked() {
+                self.note.clear();
+                self.job = Some(Self::later(ui.ctx(), || match crate::update::check() {
+                    Ok(Some(n)) => (format!("새 버전 {}이 나왔어요.", n.version), Some(n)),
+                    Ok(None) => ("가장 새 버전이에요.".into(), None),
+                    Err(e) => (format!("{e:#}"), None),
+                }));
+            }
+        });
+        if !self.note.is_empty() {
+            ui.add(egui::Label::new(&self.note).wrap());
         }
     }
 

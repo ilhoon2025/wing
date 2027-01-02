@@ -90,6 +90,12 @@ pub struct Config {
     /// 말이 없으면 이 시간(분) 뒤 마이크를 끈다. 0이면 끄지 않는다.
     pub mic_off_min: u32,
     pub hotkey: Hotkey,
+    /// 누를 때 사용자의 마우스를 움직이지 않는다
+    pub free_mouse: bool,
+    /// 말이 끝나기 전에 분명한 일부터 시작한다
+    pub early: bool,
+    /// 마이크를 꺼도 "헤이 윙"이라고 부르는 말은 듣는다
+    pub wake: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -117,6 +123,9 @@ impl Default for Config {
             mic_off_min: 3,
             // Skydive(Ctrl+Shift+Space)와 겹치지 않게
             hotkey: Hotkey { ctrl: true, alt: true, shift: false, vk: 0x20 },
+            free_mouse: true,
+            early: true,
+            wake: false,
         }
     }
 }

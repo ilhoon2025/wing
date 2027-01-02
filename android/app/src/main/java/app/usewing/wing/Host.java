@@ -52,7 +52,9 @@ public final class Host {
                 case "show": App.main.post(() -> { if (s.bar != null) s.bar.show(); }); return "";
                 case "hide": App.main.post(() -> { if (s.bar != null) s.bar.hide(); }); return "";
                 case "size": return s.size();
-                case "nodes": return s.nodes(Integer.parseInt(arg));
+                case "nodes": return s.nodes(Integer.parseInt(arg), true);
+                case "press": { String[] p = arg.split(" "); return s.press(Integer.parseInt(p[0]), p[1]) ? "1" : ""; }
+                case "page": return s.page(Integer.parseInt(arg));
                 case "settle": return s.settle(Long.parseLong(arg));
                 case "at": { String[] p = arg.split(" "); return s.at(Integer.parseInt(p[0]), Integer.parseInt(p[1])); }
                 case "focused": return s.focused();

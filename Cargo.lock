@@ -3429,6 +3429,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -4988,9 +4990,10 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "wing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "base64 0.23.1",
  "core-foundation 0.10.1",
  "cpal",

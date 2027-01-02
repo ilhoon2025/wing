@@ -2,7 +2,7 @@
 use crate::config::Hotkey;
 use crate::input::Button;
 use crate::screen::{Point, Rect};
-use crate::uia::{Element, Spot, Window};
+use crate::uia::{Element, Spot, Touch, Window};
 use anyhow::{Context as _, Result, anyhow, bail};
 use jni::objects::{GlobalRef, JByteArray, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
@@ -14,8 +14,14 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const DEVICE: &str = "안드로이드 휴대폰";
-pub const TIPS: &str = "앱은 open 이름으로 연다. 이전 화면은 key back, 홈은 key home, 최근 앱은 key recents, 검색이나 보내기는 key enter. 글을 쓰려면 먼저 그 칸을 누른 다음 type을 쓴다.\n- type은 칸에 있던 글 뒤에 이어 쓴다. 새로 쓰려면 key clear 다음에 type.\n- 화면을 밀 때는 scroll을 쓴다. 자판이 가리면 key hide.";
-pub const NO_APP: &str = "key home 뒤에 화면을 위로 밀어 앱 목록에서 찾아보세요.";
+pub const KIND: &str = "Android phone";
+pub const HINTS: &str = "Android phone: open apps with open_app. hotkey back, home, recents and enter exist; hotkey hide closes the keyboard, hotkey clear empties the field. There is no mouse: right click is a long press. Scroll to see more of a list.";
+pub const NO_APP: &str = "Press home and look through the app list";
+/// 단축키의 으뜸 키와 자주 쓰는 것들
+pub const MAIN: &str = "ctrl";
+pub const ALL: &str = "ctrl+a";
+pub const PASTE: &str = "ctrl+v";
+pub const BACK: &str = "back";
 /// 화면을 자주 찍을 수 없어서(1초에 세 번까지) 지나간 장면은 모으지 않는다
 pub const FILM: bool = false;
 pub const SYSTEM: &str = "시스템";
@@ -126,16 +132,53 @@ fn rect(v: &Value) -> Rect {
     Rect { x: n(0), y: n(1), w: n(2), h: n(3) }
 }
 
-const KINDS: [&str; 8] = ["단추", "입력칸", "링크", "탭", "항목", "체크", "선택", "조절"];
+const KINDS: [&str; 11] = ["button", "edit", "link", "menu", "tab", "item", "check", "radio", "combo", "slider", "text"];
+const STATES: [&str; 5] = ["on", "off", "open", "closed", "selected"];
+
+/// 자바가 붙잡아 둔 것의 번호. 0이면 없다.
+#[derive(Clone, Debug, Default)]
+pub struct Grip(u32);
 
 pub fn elements(windows: &[(isize, usize)], _wait: Duration) -> Vec<Vec<Element>> {
     windows.iter().map(|(_, max)| {
-        ask("nodes", &max.to_string()).as_array().into_iter().flatten().map(|e| Element {
-            kind: KINDS.iter().find(|k| e["kind"] == **k).copied().unwrap_or("항목"),
-            name: e["name"].as_str().unwrap_or_default().into(),
-            area: rect(&e["area"]),
+        ask("nodes", &max.to_string()).as_array().into_iter().flatten().map(|e| {
+            let text = |k: &str| e[k].as_str().unwrap_or_default().to_string();
+            Element {
+                kind: KINDS.iter().find(|k| e["kind"] == **k).copied().unwrap_or("item"),
+                name: text("name"),
+                area: rect(&e["area"]),
+                value: text("value"),
+                state: STATES.iter().find(|k| e["state"] == **k).copied().unwrap_or(""),
+                focus: e["focus"] == true,
+                password: e["password"] == true,
+                grip: Grip(e["id"].as_u64().unwrap_or(0) as u32),
+            }
         }).collect()
     }).collect()
+}
+
+/// 손가락 대신 앱에 직접 부탁한다. 앱이 그 방법을 모르면 false.
+pub fn touch(g: &Grip, what: &Touch) -> bool {
+    let what = match what {
+        Touch::Press | Touch::Toggle => "press",
+        Touch::Select => "select",
+        Touch::Expand(true) => "open",
+        Touch::Expand(false) => "close",
+        Touch::Focus => "focus",
+    };
+    g.0 > 0 && call("press", &format!("{} {what}", g.0)).is_ok_and(|s| s == "1")
+}
+
+pub fn page(_: isize, max: usize) -> String {
+    call("page", &max.to_string()).unwrap_or_default()
+}
+
+pub fn window(_: isize, what: &str) -> bool {
+    matches!(what, "minimize" | "close") && call("key", "home").is_ok()
+}
+
+pub fn window_key(_: &str) -> Option<&'static str> {
+    None
 }
 
 /// 화면이 다 그려져 잠잠해질 때까지 기다린다.

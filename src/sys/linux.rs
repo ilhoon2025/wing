@@ -35,8 +35,14 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 pub const DEVICE: &str = "리눅스 PC";
-pub const TIPS: &str = "키보드로 할 수 있으면 키보드를 먼저 쓴다: 단축키, tab과 방향키로 옮기기, enter, ctrl+l로 주소창, ctrl+f로 찾기. open, window도 마우스보다 빠르면 쓴다. 터미널에서는 복사가 ctrl+shift+c, 붙여넣기가 ctrl+shift+v다.\n- 칸의 글을 바꿀 때는 그 칸을 누른 뒤 key ctrl+a, type 새 글 차례로 한다.";
-pub const NO_APP: &str = "key win 으로 앱 메뉴를 열고 이름을 검색해 보세요.";
+pub const KIND: &str = "Linux PC";
+pub const HINTS: &str = "Linux desktop: ctrl+l is the address bar, ctrl+f find, alt+tab switches windows. In a terminal copy is ctrl+shift+c and paste ctrl+shift+v.";
+pub const NO_APP: &str = "Press the win key to open the app menu and type its name";
+/// 단축키의 으뜸 키와 자주 쓰는 것들
+pub const MAIN: &str = "ctrl";
+pub const ALL: &str = "ctrl+a";
+pub const PASTE: &str = "ctrl+v";
+pub const BACK: &str = "alt+left";
 pub const SYSTEM: &str = "시스템";
 pub const MODS: [&str; 3] = ["Ctrl", "Alt", "Shift"];
 pub const ENGINE_EXE: &str = "llama-server";
@@ -215,7 +221,12 @@ impl X {
     }
 
     fn activate(&self, w: u32) {
-        let e = ClientMessageEvent::new(32, w, self.atom("_NET_ACTIVE_WINDOW"), [2, 0, 0, 0, 0]);
+        self.tell(w, "_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0]);
+    }
+
+    /// 창 관리자에게 부탁한다.
+    fn tell(&self, w: u32, what: &'static str, data: [u32; 5]) {
+        let e = ClientMessageEvent::new(32, w, self.atom(what), data);
         let _ = self.c.send_event(false, self.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, e);
         let _ = self.c.sync();
     }
@@ -583,6 +594,34 @@ pub fn elements(windows: &[(isize, usize)], wait: Duration) -> Vec<Vec<Element>>
     tree::elements(list, wait)
 }
 
+pub use tree::{Grip, touch};
+
+pub fn page(w: isize, max: usize) -> String {
+    let Ok(x) = x() else { return String::new() };
+    tree::page(look(x, w as u32), max)
+}
+
+/// 창을 내리거나 키우거나 닫는다.
+pub fn window(w: isize, what: &str) -> bool {
+    let Ok(x) = x() else { return false };
+    let (w, max) = (w as u32, [x.atom("_NET_WM_STATE_MAXIMIZED_VERT"), x.atom("_NET_WM_STATE_MAXIMIZED_HORZ")]);
+    match what {
+        "minimize" => x.tell(w, "WM_CHANGE_STATE", [3, 0, 0, 0, 0]),
+        "maximize" => x.tell(w, "_NET_WM_STATE", [1, max[0], max[1], 2, 0]),
+        "restore" => {
+            x.tell(w, "_NET_WM_STATE", [0, max[0], max[1], 2, 0]);
+            x.activate(w);
+        }
+        "close" => x.tell(w, "_NET_CLOSE_WINDOW", [0, 2, 0, 0, 0]),
+        _ => return false,
+    }
+    true
+}
+
+pub fn window_key(_: &str) -> Option<&'static str> {
+    None
+}
+
 pub fn window_at(px: i32, py: i32) -> isize {
     let Ok(x) = x() else { return 0 };
     let hit = |w: &u32| {
@@ -746,6 +785,40 @@ pub fn unstick() {
     }
 }
 
+fn down(c: &impl x11rb::connection::Connection, code: u8) -> bool {
+    c.query_keymap().ok().and_then(|r| r.reply().ok()).is_some_and(|r| r.keys[code as usize / 8] >> (code % 8) & 1 == 1)
+}
+
+/// 사용자가 이 키를 지금 누르고 있는지.
+pub fn pressed(vk: u16) -> bool {
+    X11.as_ref().is_some_and(|x| keysym::keysym(vk).and_then(|s| x.code(s).ok()).is_some_and(|k| down(&x.c, k.0)))
+}
+
+/// 컴퓨터를 켤 때 함께 켤지 정하거나 알아본다.
+pub fn at_login(set: Option<bool>) -> bool {
+    let dir = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home().join(".config"), PathBuf::from).join("autostart");
+    let file = dir.join("wing.desktop");
+    // AppImage로 켰으면 풀린 자리가 아니라 원래 파일을 켜야 한다
+    let me = std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok());
+    match (set, me) {
+        (Some(true), Some(me)) => {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(&file, format!("[Desktop Entry]\nType=Application\nName=Wing\nExec=\"{}\"\n", me.display()));
+        }
+        (Some(_), _) => drop(std::fs::remove_file(&file)),
+        _ => {}
+    }
+    file.exists()
+}
+
+/// 창 없이 돌 때 사용자에게 묻는다.
+pub fn sure(text: &str) -> bool {
+    let ok = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).status().is_ok_and(|s| s.success());
+    if find("zenity").is_some() { ok("zenity", &["--question", "--no-markup", "--title", "Wing", "--text", text]) } else { ok("kdialog", &["--title", "Wing", "--yesno", text]) }
+}
+
+pub fn console() {}
+
 /// 단축키와 사용자 입력을 지켜보는 스레드.
 pub fn watch(hotkey: Hotkey) {
     std::thread::spawn(move || {
@@ -759,7 +832,8 @@ fn listen(hotkey: Hotkey) -> Result<()> {
     let (c, screen) = x11rb::connect(None)?;
     let root = c.setup().roots[screen].root;
     let shared = X11.as_ref().context("X11")?;
-    let key = shared.code(keysym::keysym(hotkey.vk).context("단축키")?)?.0;
+    let key = if hotkey.vk == 0 { 0 } else { shared.code(keysym::keysym(hotkey.vk).context("단축키")?)?.0 };
+    let lens = shared.code(0x6C)?.0;
     let esc = shared.code(0xFF1B)?.0;
     let mut mods = ModMask::default();
     for (on, m) in [(hotkey.ctrl, ModMask::CONTROL), (hotkey.alt, ModMask::M1), (hotkey.shift, ModMask::SHIFT)] {
@@ -770,6 +844,10 @@ fn listen(hotkey: Hotkey) -> Result<()> {
     let mut free = true;
     // Num Lock과 Caps Lock이 켜져 있어도 듣는다
     for extra in [ModMask::default(), ModMask::LOCK, ModMask::M2, ModMask::LOCK | ModMask::M2] {
+        if key == 0 {
+            break;
+        }
+        let _ = c.grab_key(false, root, ModMask::M1 | ModMask::SHIFT | extra, lens, GrabMode::ASYNC, GrabMode::ASYNC)?.check();
         free &= c.grab_key(false, root, mods | extra, key, GrabMode::ASYNC, GrabMode::ASYNC)?.check().is_ok();
     }
     if !free {
@@ -790,7 +868,9 @@ fn listen(hotkey: Hotkey) -> Result<()> {
                     tell(Event::Hotkey);
                 }
             }
-            XEvent::KeyRelease(e) if e.detail == key => HELD.store(false, Relaxed),
+            // 꾹 누르고 있어도 뗐다 누른 것처럼 되풀이해서 오므로 정말 뗐는지 본다
+            XEvent::KeyRelease(e) if e.detail == key => HELD.store(down(&c, key), Relaxed),
+            XEvent::KeyPress(e) if e.detail == lens => tell(Event::Lens),
             XEvent::XinputRawKeyPress(e) if !fake.contains(&e.sourceid) => touched(e.detail == esc as u32),
             XEvent::XinputRawButtonPress(e) if !fake.contains(&e.sourceid) => touched(false),
             XEvent::XinputRawMotion(e) if !fake.contains(&e.sourceid) => touched(false),
@@ -925,7 +1005,6 @@ pub fn known(name: &str) -> Option<&'static str> {
     }
 }
 
-#[cfg(test)]
 pub fn sharp() {}
 
 #[cfg(test)]

@@ -402,7 +402,7 @@ mod tests {
         println!("받기 {:?}, 마지막 {}%", t.elapsed(), last.get());
         let c = crate::config::Connection { id: "local-test".into(), name: m.name.into(), kind: crate::config::Kind::Local, base: String::new(), model: file.to_string_lossy().into() };
         assert!(ai::normalized(&c));
-        let mut b = ai::connect(&c, &crate::agent::small("", &[], false)).unwrap();
+        let mut b = ai::connect(&c, &crate::prompt::small("", &[], false)).unwrap();
         let t = Instant::now();
         b.warm().unwrap();
         println!("켜기 {:?}", t.elapsed());

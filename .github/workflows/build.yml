@@ -8,13 +8,13 @@ env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
   # 다 올라올 때까지 남에게 보이지 않는 초안에 모은다
-  TAG: v0.1.0
+  TAG: v0.2.0
 
 jobs:
   draft:
     runs-on: ubuntu-latest
     steps:
-      - run: gh release view "$TAG" || gh release create "$TAG" --draft --title "Wing 0.1.0" --notes ""
+      - run: gh release view "$TAG" || gh release create "$TAG" --draft --title "Wing 0.2.0" --notes ""
 
   windows:
     needs: draft

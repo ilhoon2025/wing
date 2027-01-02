@@ -265,6 +265,9 @@ pub struct App {
     errors: u32,
     #[cfg(not(target_os = "android"))]
     drawn: u32,
+    /// 마지막으로 그린 손의 번호와 누른 때
+    #[cfg(not(target_os = "android"))]
+    hand: (u32, std::time::Instant),
     tip: bool,
     #[cfg(not(target_os = "android"))]
     last: std::time::Instant,
@@ -341,7 +344,36 @@ impl App {
         let (t, ctx, v) = (tx.clone(), cc.egui_ctx.clone(), view.clone());
         input::watch(cfg.hotkey, move |e| {
             match e {
-                input::Event::Hotkey => toggle(),
+                // 톡 누르면 부르거나 숨기고, 누르고 있으면 그동안 말을 듣는다
+                input::Event::Hotkey => {
+                    let (t, ctx, vk) = (t.clone(), ctx.clone(), cfg.hotkey.vk);
+                    std::thread::spawn(move || {
+                        let nap = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+                        for _ in 0..16 {
+                            nap(20);
+                            if !sys::pressed(vk) {
+                                toggle();
+                                ctx.request_repaint();
+                                return;
+                            }
+                        }
+                        LEAVE.store(false, Relaxed);
+                        sys::show(false);
+                        let _ = t.send(Cmd::Mic(true));
+                        ctx.request_repaint();
+                        while sys::pressed(vk) {
+                            nap(20);
+                        }
+                        nap(150);
+                        let _ = t.send(Cmd::MicEnd);
+                    });
+                }
+                input::Event::Lens => {
+                    sys::show(true);
+                    LEAVE.store(false, Relaxed);
+                    FOCUS.store(true, Relaxed);
+                    let _ = t.send(Cmd::Lens);
+                }
                 input::Event::Stop => {
                     let _ = t.send(Cmd::Stop);
                 }
@@ -365,7 +397,7 @@ impl App {
             }
             settings = tab.parse().ok().map(|n| Settings::at(&cfg, n));
         }
-        Self { cfg, view, tx, text: String::new(), open: true, seen: 0, settings, placed: false, shape: Rect::ZERO, region: [0; 4], gone: false, born: 0, sends: 0, flown: String::new(), opens: 0, old: 0, epoch: 0, errors: 0, drawn: 0, tip: false, last: std::time::Instant::now(), glass: Glass::new(&cc.egui_ctx), night: true, drop: (Pos2::ZERO, 0.0), hide, protected: 0 }
+        Self { cfg, view, tx, text: String::new(), open: true, seen: 0, settings, placed: false, shape: Rect::ZERO, region: [0; 4], gone: false, born: 0, sends: 0, flown: String::new(), opens: 0, old: 0, epoch: 0, errors: 0, drawn: 0, hand: (0, std::time::Instant::now()), tip: false, last: std::time::Instant::now(), glass: Glass::new(&cc.egui_ctx), night: true, drop: (Pos2::ZERO, 0.0), hide, protected: 0 }
     }
 
     fn send(&self, c: Cmd) {
@@ -528,6 +560,12 @@ impl App {
                                 ui.add(egui::Label::new(job).wrap());
                             });
                         }
+                        Who::Did => {
+                            ui.horizontal(|ui| {
+                                ui.add_space(4.0);
+                                ui.add(egui::Label::new(RichText::new(format!("· {text}")).small().weak()).truncate());
+                            });
+                        }
                         Who::Error => {
                             ui.horizontal(|ui| {
                                 ui.add_space(4.0);
@@ -543,9 +581,10 @@ impl App {
     /// 바 전체: 등장, 크기, 빛, 떨림.
     fn body(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let (count, errors, busy, mic, level, asks) = {
+        let (all, count, errors, busy, mic, level, asks) = {
             let v = self.view.lock().unwrap_or_else(|e| e.into_inner());
-            (v.log.len(), v.log.iter().filter(|l| l.0 == Who::Error).count() as u32, v.mode != Mode::Idle, v.mic, v.level, v.confirm.is_some())
+            // 한 단계씩 늘어나는 것 때문에 접어 둔 대화를 펼치지는 않는다
+            (v.log.len(), v.log.iter().filter(|l| l.0 != Who::Did).count(), v.log.iter().filter(|l| l.0 == Who::Error).count() as u32, v.mode != Mode::Idle, v.mic, v.level, v.confirm.is_some())
         };
         if count != self.seen {
             if count < self.seen {
@@ -554,7 +593,7 @@ impl App {
             } else if !self.open {
                 self.open = true;
                 self.opens += 1;
-                self.old = count;
+                self.old = all;
             }
             self.seen = count;
         }
@@ -674,11 +713,22 @@ impl App {
 
     #[cfg(not(target_os = "android"))]
     fn overlay(&mut self, ctx: &egui::Context) {
-        let (marks, area) = {
+        let (marks, area, hand) = {
             let v = self.view.lock().unwrap_or_else(|e| e.into_inner());
-            (v.marks.clone(), v.screen)
+            (v.marks.clone(), v.screen, v.hand)
         };
-        if marks.is_empty() || area.w == 0 {
+        const STAY: std::time::Duration = std::time::Duration::from_millis(1600);
+        if let Some(h) = hand.filter(|h| h.2 != self.hand.0) {
+            self.hand = (h.2, std::time::Instant::now());
+        }
+        let left = STAY.checked_sub(self.hand.1.elapsed());
+        let hand = hand.filter(|_| left.is_some());
+        #[cfg(target_os = "linux")]
+        let hand = hand.filter(|_| !sys::flat());
+        if let Some(d) = left.filter(|_| hand.is_some()) {
+            ctx.request_repaint_after(d);
+        }
+        if (marks.is_empty() && hand.is_none()) || area.w == 0 {
             if self.protected > 0 {
                 self.protected = 0;
                 self.drawn += 1;
@@ -706,6 +756,10 @@ impl App {
             }
             sys::no_border("Wing 표시");
             sketch(ui, &marks, area, drawn);
+            if let Some((x, y, n)) = hand {
+                let k = sys::unit(ui.ctx().pixels_per_point());
+                pointer(ui, pos2((x - area.x) as f32 / k, (y - area.y) as f32 / k), n, left.unwrap_or_default().as_secs_f32());
+            }
         });
     }
 }
@@ -720,11 +774,36 @@ pub fn sketch(ui: &Ui, marks: &[Mark], area: screen::Rect, drawn: u32) {
     }
 }
 
+/// 사용자의 마우스와 따로 움직이는 Wing의 커서. 누른 자리로 미끄러져 가서 물결을 낸다.
+#[cfg(not(target_os = "android"))]
+fn pointer(ui: &Ui, to: Pos2, n: u32, left: f32) {
+    let ctx = ui.ctx();
+    let x = spring(ctx, egui::Id::unique("handx"), to.x, to.x + 46.0, 420.0, 30.0);
+    let y = spring(ctx, egui::Id::unique("handy"), to.y, to.y + 60.0, 420.0, 30.0);
+    let fade = (left / 0.3).clamp(0.0, 1.0);
+    let p = ui.painter();
+    let wave = enter(ctx, egui::Id::unique("wave"), n, 0.1, 0.55);
+    if wave > 0.0 && wave < 1.0 {
+        p.circle_stroke(to, 8.0 + 26.0 * ease(wave), egui::Stroke::new(3.0 * (1.0 - wave) + 0.5, ACCENT.gamma_multiply(1.0 - wave)));
+    }
+    let tip = pos2(x, y);
+    let all = [(0.0, 0.0), (0.0, 21.0), (5.2, 16.2), (8.9, 24.4), (12.6, 22.8), (9.0, 14.8), (16.0, 14.6)].map(|(a, b)| tip + vec2(a, b));
+    // 오목한 모양이라 세 조각으로 칠한다
+    for part in [&[0, 1, 2][..], &[0, 2, 5, 6][..], &[2, 3, 4, 5][..]] {
+        p.add(egui::Shape::convex_polygon(part.iter().map(|i| all[*i]).collect(), ACCENT.gamma_multiply(fade), egui::Stroke::NONE));
+    }
+    p.add(egui::Shape::closed_line(all.to_vec(), egui::Stroke::new(1.6, Color32::WHITE.gamma_multiply(fade))));
+    if left < 0.3 {
+        motion::tick(ctx);
+    }
+}
+
 /// 모양을 확인할 때 쓰는 보기 상태.
 #[cfg(all(debug_assertions, not(target_os = "android")))]
 fn demo(v: &mut crate::agent::View) {
     v.log = vec![
         (Who::Me, "이번 달 매출 표에서 합계를 구해서 맨 아래에 적어 줘".into()),
+        (Who::Did, "'합계' 칸에 입력".into()),
         (Who::Ai, "합계는 12,480,000원이에요. 맨 아래 줄에 적었어요.".into()),
         (Who::Error, "사용 한도에 걸렸어요. 잠시 뒤 다시 해 주세요.".into()),
         (Who::Me, "그걸 팀장님께 보내 줘".into()),
@@ -733,6 +812,7 @@ fn demo(v: &mut crate::agent::View) {
     v.doing = "클릭".into();
     v.confirm = Some("'보내기' 누르기".into());
     v.screen = screen::monitors()[0];
+    v.hand = Some((860, 420, 1));
     let mark = |shape, points: &[(i32, i32)], radius, text: &str| Mark { shape, points: points.to_vec(), radius, text: text.into() };
     v.marks = vec![
         mark(Shape::Circle, &[(700, 500)], 60.0, "이 단추를 누르면 저장돼요"),
@@ -898,6 +978,9 @@ impl eframe::App for App {
             FOCUS.store(true, Relaxed);
         }
         self.overlay(&ctx);
+        if std::mem::take(&mut self.view.lock().unwrap_or_else(|e| e.into_inner()).settings) && self.settings.is_none() {
+            self.settings = Some(Settings::new(&self.cfg));
+        }
         if let Some(m) = self.view.lock().unwrap_or_else(|e| e.into_inner()).memory.take() {
             self.cfg.memory = m;
             let _ = self.cfg.save();

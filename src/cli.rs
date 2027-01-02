@@ -244,8 +244,8 @@ pub struct Cli {
     turns: u32,
     /// 중간에 끊어서 앞 차례의 답이 아직 남아 있다
     dirty: bool,
-    /// 다시 켰을 때 이어 갈 수 있게 남기는 최근 대화
-    recap: String,
+    /// 이 대화에서 주고받은 글자 수
+    used: usize,
 }
 
 pub fn connect(name: &str, model: &str, system: &str) -> Result<Box<dyn Brain>> {
@@ -254,7 +254,7 @@ pub fn connect(name: &str, model: &str, system: &str) -> Result<Box<dyn Brain>> 
 
 impl Cli {
     fn new(name: &str, model: &str, system: &str) -> Self {
-        Self { name: name.into(), model: model.into(), system: system.into(), proc: None, session: String::new(), turn_id: String::new(), next: 1, last: 0, turns: 0, dirty: false, recap: String::new() }
+        Self { name: name.into(), model: model.into(), system: system.into(), proc: None, session: String::new(), turn_id: String::new(), next: 1, last: 0, turns: 0, dirty: false, used: 0 }
     }
 
     fn id(&mut self) -> u64 {
@@ -313,6 +313,7 @@ impl Cli {
         }
         self.proc = Some((p, talk));
         self.turns = 0;
+        self.used = 0;
         self.dirty = false;
         Ok(())
     }
@@ -322,11 +323,8 @@ impl Cli {
         let Some((_, talk)) = self.proc else { bail!("CLI가 꺼져 있어요") };
         let mut text = text.to_string();
         if self.turns == 0 {
-            if !self.recap.is_empty() {
-                text = format!("[지금까지의 대화]\n{}\n\n{text}", self.recap);
-            }
             if !matches!(talk, Talk::Claude | Talk::Codex) {
-                text = format!("{}\n\n너의 다른 도구(파일, 터미널, 검색)는 쓰지 말고 위 명령으로만 답한다.\n\n{text}", self.system);
+                text = format!("{}\n\nDo not use any tools of your own (files, terminal, search). Answer only with the JSON object described above.\n\n{text}", self.system);
             }
         }
         self.turns += 1;
@@ -394,19 +392,24 @@ impl Cli {
             self.proc = None;
         }
     }
-
-    fn remember(&mut self, who: &str, text: &str) {
-        let line: String = text.trim().chars().take(600).collect();
-        self.recap.push_str(&format!("{who}: {line}\n"));
-        while self.recap.chars().count() > 4000 {
-            self.recap = self.recap.split_once('\n').map(|x| x.1.to_string()).unwrap_or_default();
-        }
-    }
 }
 
 impl Brain for Cli {
+    fn fresh(&self) -> bool {
+        self.turns == 0
+    }
+
+    fn full(&self) -> bool {
+        self.turns >= 60 || self.used > 240_000
+    }
+
+    fn renew(&mut self) {
+        self.proc = None;
+        self.turns = 0;
+    }
+
     fn warm(&mut self) -> Result<()> {
-        if self.proc.as_mut().is_some_and(|(p, _)| p.dead()) || self.turns >= 40 {
+        if self.proc.as_mut().is_some_and(|(p, _)| p.dead()) {
             self.proc = None;
         }
         if self.proc.is_none() {
@@ -463,13 +466,25 @@ impl Brain for Cli {
                 Got::Nothing => {}
             }
         };
-        self.remember("입력", text);
-        self.remember("나", &answer);
+        self.used += text.len() + answer.len();
         end
     }
 }
 
 /// 다른 AI에게 따로 맡긴 일. 끝나면 결과 글을 돌려준다.
+/// 그 프로그램을 한 번 부르고 끝날 때까지 기다린다.
+pub fn once(who: &str, args: &[&str]) -> Result<()> {
+    let (path, mut all) = find(who).ok_or_else(|| anyhow!("{who}가 설치되어 있지 않아요."))?;
+    all.extend(args.iter().map(|a| a.to_string()));
+    let o = quiet(&mut Command::new(path)).args(all).env_remove("CLAUDECODE").stdin(Stdio::null()).output()?;
+    let said = [o.stdout, o.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    if !o.status.success() && !said.contains("already exists") {
+        bail!("{who}: {}", said.trim());
+    }
+    Ok(())
+}
+
 pub fn helper(who: &str, task: &str, dir: &Path, full: bool) -> Result<String> {
     let args: Vec<String> = match who {
         "claude" => ["-p", "--permission-mode", if full { "bypassPermissions" } else { "acceptEdits" }, "--output-format", "text"].map(String::from).to_vec(),
@@ -526,10 +541,10 @@ mod tests {
         image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&img).unwrap();
         let shot = Shot { jpeg, area: crate::screen::Rect { x: 0, y: 0, w: 400, h: 300 }, w: 400, h: 300, thumb: vec![] };
         for name in names.split(',') {
-            let mut b = Cli::new(name, &std::env::var("MODEL").unwrap_or_default(), &crate::agent::system("", &[], false, false));
+            let mut b = Cli::new(name, &std::env::var("MODEL").unwrap_or_default(), &crate::prompt::full("", &[], false, false));
             let t = Instant::now();
             println!("{name} 켜기 {:?} {:?}", b.warm().map_err(|e| e.to_string()), t.elapsed());
-            for ask in ["[사용자] 빨간 상자를 눌러줘", "[결과] 클릭: 됨. 상자가 사라짐"] {
+            for ask in ["[USER] 빨간 상자를 눌러줘\n[SCREEN 400x300] A picture is attached.", "[RESULTS] all steps ran\nThe red box is gone."] {
                 let t = Instant::now();
                 let mut first = None;
                 let mut out = String::new();

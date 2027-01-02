@@ -59,7 +59,7 @@ final class Bar {
         hand = new Hand(s, pane) {
             @Override public boolean onTouchEvent(MotionEvent e) { return held(e) || super.onTouchEvent(e); }
             @Override public boolean dispatchTouchEvent(MotionEvent e) {
-                if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) { outside(); return true; }
+                if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) { outside(e.getEventTime()); return true; }
                 return super.dispatchTouchEvent(e);
             }
             @Override public boolean onKeyPreIme(int code, KeyEvent e) {
@@ -197,8 +197,8 @@ final class Bar {
         return a != MotionEvent.ACTION_DOWN;
     }
 
-    private void outside() {
-        if (s.isMine()) return;
+    private void outside(long at) {
+        if (s.isMine(at)) return;
         if ((Core.state() & Core.BUSY) != 0) Core.send("touched", "");
         else pane.text(6, "", 0, 0);
     }

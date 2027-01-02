@@ -10,6 +10,8 @@ pub enum Voice {
     Part(String),
     Done(String),
     Failed(String),
+    #[allow(dead_code)]
+    Ended,
 }
 
 type Heard = Box<dyn Fn(Voice) + Send>;
@@ -24,6 +26,10 @@ impl Listen {
             heard(Voice::Failed(e.to_string()));
         }
         Self
+    }
+
+    pub fn finish(&self) {
+        heard(Voice::Ended);
     }
 }
 

@@ -14,6 +14,11 @@ pub trait Brain: Send {
     fn warm(&mut self) -> Result<()> {
         Ok(())
     }
+    /// 다음 말이 이 대화의 첫마디인지. 그러면 지금까지의 일을 함께 알려 준다.
+    fn fresh(&self) -> bool;
+    /// 대화가 길어져 새로 시작하는 편이 나은지.
+    fn full(&self) -> bool;
+    fn renew(&mut self);
 }
 
 pub fn connect(c: &Connection, system: &str) -> Result<Box<dyn Brain>> {
@@ -218,6 +223,18 @@ fn stream(c: Connection, key: Option<String>, body: Value, tx: &std::sync::mpsc:
 }
 
 impl Brain for Http {
+    fn fresh(&self) -> bool {
+        self.log.is_empty()
+    }
+
+    fn full(&self) -> bool {
+        self.local.is_none() && self.log.iter().map(|l| l.1.len()).sum::<usize>() > 240_000
+    }
+
+    fn renew(&mut self) {
+        self.log.clear();
+    }
+
     fn warm(&mut self) -> Result<()> {
         if self.c.kind == Kind::Local {
             if !self.local.as_mut().is_some_and(|s| s.alive()) {

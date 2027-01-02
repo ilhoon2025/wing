@@ -29,8 +29,14 @@ use std::time::Duration;
 pub use unix::{Job, find, free, home, on_board, quiet, single, unpack};
 
 pub const DEVICE: &str = "맥";
-pub const TIPS: &str = "맥의 단축키는 ctrl이 아니라 cmd를 쓴다: cmd+c 복사, cmd+v 붙여넣기, cmd+a 모두 고르기, cmd+tab 앱 바꾸기, cmd+l 주소창, cmd+f 찾기, cmd+w 닫기, cmd+space 찾아서 열기. 키보드로 할 수 있으면 키보드를 먼저 쓴다. open, window도 마우스보다 빠르면 쓴다.\n- 칸의 글을 바꿀 때는 그 칸을 누른 뒤 key cmd+a, type 새 글 차례로 한다.";
-pub const NO_APP: &str = "key cmd+space 로 Spotlight를 열고 이름을 검색해 보세요.";
+pub const KIND: &str = "Mac";
+pub const HINTS: &str = "Mac: shortcuts use cmd, not ctrl: cmd+c, cmd+v, cmd+a, cmd+l address bar, cmd+f find, cmd+w close, cmd+tab switches apps, cmd+space finds and opens things.";
+pub const NO_APP: &str = "Press cmd+space and type its name";
+/// 단축키의 으뜸 키와 자주 쓰는 것들
+pub const MAIN: &str = "cmd";
+pub const ALL: &str = "cmd+a";
+pub const PASTE: &str = "cmd+v";
+pub const BACK: &str = "cmd+[";
 pub const SYSTEM: &str = "맥";
 pub const MODS: [&str; 3] = ["Control", "Option", "Shift"];
 pub const ENGINE_EXE: &str = "llama-server";
@@ -80,6 +86,7 @@ type Tap = extern "C" fn(Ref, u32, Ref, *mut c_void) -> Ref;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     fn CGEventCreate(source: Ref) -> Ref;
     fn CGEventGetLocation(e: Ref) -> CGPoint;
     fn CGEventCreateMouseEvent(source: Ref, kind: u32, at: CGPoint, button: u32) -> Ref;
@@ -133,6 +140,7 @@ struct EventKind {
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     fn GetApplicationEventTarget() -> Ref;
+    fn GetEventParameter(e: Ref, name: u32, kind: u32, got: *mut u32, size: usize, len: *mut usize, out: *mut c_void) -> i32;
     fn InstallEventHandler(target: Ref, f: extern "C" fn(Ref, Ref, *mut c_void) -> i32, n: usize, kinds: *const EventKind, data: *mut c_void, out: *mut Ref) -> i32;
     fn RegisterEventHotKey(code: u32, mods: u32, id: HotKeyId, target: Ref, options: u32, out: *mut Ref) -> i32;
 }
@@ -528,6 +536,25 @@ pub fn elements(windows: &[(isize, usize)], wait: Duration) -> Vec<Vec<Element>>
     ax::elements(windows.iter().map(|&(w, max)| all.iter().find(|i| i.id == w as u32).map(|i| (i.pid, i.title.clone(), i.area, max))).collect(), wait)
 }
 
+pub use ax::{Grip, touch};
+
+pub fn page(w: isize, max: usize) -> String {
+    one(w).map(|i| ax::page((i.pid, i.title, i.area, max))).unwrap_or_default()
+}
+
+/// 창을 내리거나 키우거나 닫는다.
+pub fn window(w: isize, what: &str) -> bool {
+    one(w).is_some_and(|i| ax::change((i.pid, i.title, i.area, 0), what))
+}
+
+pub fn window_key(what: &str) -> Option<&'static str> {
+    Some(match what {
+        "minimize" => "cmd+m",
+        "close" => "cmd+w",
+        _ => return None,
+    })
+}
+
 pub fn window_at(x: i32, y: i32) -> isize {
     let p = Point { x, y };
     let hit = |i: &Info| if mine(i) && i.layer != 0 { seen().is_some_and(|r| r.has(p)) } else { i.layer == 0 && i.area.has(p) };
@@ -818,8 +845,11 @@ pub fn unstick() {
     }
 }
 
-extern "C" fn on_hotkey(_: Ref, _: Ref, _: *mut c_void) -> i32 {
-    tell(Event::Hotkey);
+extern "C" fn on_hotkey(_: Ref, e: Ref, _: *mut c_void) -> i32 {
+    let mut id = HotKeyId { signature: 0, id: 0 };
+    // SAFETY: '----'에 든 'hkid'를 크기에 맞는 자리에 받는다.
+    unsafe { GetEventParameter(e, 0x2D2D_2D2D, 0x686B_6964, std::ptr::null_mut(), size_of::<HotKeyId>(), std::ptr::null_mut(), (&raw mut id).cast()) };
+    tell(if id.id == 2 { Event::Lens } else { Event::Hotkey });
     0
 }
 
@@ -841,6 +871,36 @@ extern "C" fn on_event(_: Ref, kind: u32, e: Ref, _: *mut c_void) -> Ref {
 }
 
 /// 단축키와 사용자 입력을 지켜본다. 첫 스레드에서 불린다.
+/// 사용자가 이 키를 지금 누르고 있는지.
+pub fn pressed(vk: u16) -> bool {
+    // SAFETY: 값만 읽는다. 1은 진짜 자판의 상태다.
+    code(vk).is_some_and(|(n, _)| unsafe { CGEventSourceKeyState(1, n) })
+}
+
+/// 컴퓨터를 켤 때 함께 켤지 정하거나 알아본다.
+pub fn at_login(set: Option<bool>) -> bool {
+    let dir = home().join("Library/LaunchAgents");
+    let file = dir.join("app.usewing.wing.plist");
+    match (set, std::env::current_exe()) {
+        (Some(true), Ok(me)) => {
+            let me = me.display().to_string().replace('&', "&amp;").replace('<', "&lt;");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(&file, format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>app.usewing.wing</string><key>ProgramArguments</key><array><string>{me}</string></array><key>RunAtLoad</key><true/></dict></plist>\n"));
+        }
+        (Some(_), _) => drop(std::fs::remove_file(&file)),
+        _ => {}
+    }
+    file.exists()
+}
+
+/// 창 없이 돌 때 사용자에게 묻는다.
+pub fn sure(text: &str) -> bool {
+    let say = text.replace('\\', "\\\\").replace('"', "\\\"");
+    output("/usr/bin/osascript", &["-e", &format!("button returned of (display dialog \"{say}\" with title \"Wing\" buttons {{\"아니요\", \"예\"}} default button \"아니요\")")]).is_some_and(|s| s.trim() == "예")
+}
+
+pub fn console() {}
+
 pub fn watch(hotkey: Hotkey) {
     const PRESSED: EventKind = EventKind { class: 0x6B65_7962, kind: 5 };
     let mods = [(hotkey.ctrl, 0x1000), (hotkey.alt, 0x800), (hotkey.shift, 0x200)].iter().filter(|m| m.0).fold(0, |a, m| a | m.1);
@@ -849,7 +909,11 @@ pub fn watch(hotkey: Hotkey) {
         let (mut a, mut b) = (std::ptr::null(), std::ptr::null());
         let to = GetApplicationEventTarget();
         InstallEventHandler(to, on_hotkey, 1, &PRESSED, std::ptr::null_mut(), &mut a);
-        let ok = code(hotkey.vk).is_some_and(|(n, _)| RegisterEventHotKey(n as u32, mods, HotKeyId { signature: MARK as u32, id: 1 }, to, 0, &mut b) == 0);
+        let mut l = std::ptr::null();
+        if hotkey.vk != 0 {
+            RegisterEventHotKey(37, 0x800 | 0x200, HotKeyId { signature: MARK as u32, id: 2 }, to, 0, &mut l);
+        }
+        let ok = hotkey.vk == 0 || code(hotkey.vk).is_some_and(|(n, _)| RegisterEventHotKey(n as u32, mods, HotKeyId { signature: MARK as u32, id: 1 }, to, 0, &mut b) == 0);
         if !ok {
             tell(Event::HotkeyTaken);
         }
@@ -927,5 +991,4 @@ pub fn known(name: &str) -> Option<&'static str> {
     })
 }
 
-#[cfg(test)]
 pub fn sharp() {}

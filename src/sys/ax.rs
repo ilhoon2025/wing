@@ -1,11 +1,12 @@
 //! 맥 앱의 단추와 입력칸 (손쉬운 사용 API).
 use super::{CGPoint, CGRect};
 use crate::screen::Rect;
-use crate::uia::{Element, Spot};
+use crate::uia::{Element, Spot, Touch};
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, CFTypeID, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
+use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use std::ffi::c_void;
 use std::sync::mpsc::channel;
@@ -106,16 +107,113 @@ fn spot(e: &CFType) -> Spot {
 
 fn kind(role: &str) -> Option<&'static str> {
     Some(match role {
-        "AXButton" | "AXMenuButton" | "AXDisclosureTriangle" => "단추",
-        "AXTextField" | "AXTextArea" | "AXSearchField" => "입력칸",
-        "AXLink" => "링크",
-        "AXTab" => "탭",
-        "AXMenuItem" | "AXMenuBarItem" | "AXRow" | "AXCell" | "AXImage" => "항목",
-        "AXCheckBox" | "AXSwitch" => "체크",
-        "AXRadioButton" | "AXPopUpButton" | "AXComboBox" => "선택",
-        "AXSlider" | "AXIncrementor" => "조절",
+        "AXButton" | "AXMenuButton" | "AXDisclosureTriangle" => "button",
+        "AXTextField" | "AXTextArea" | "AXSearchField" => "edit",
+        "AXLink" => "link",
+        "AXTab" => "tab",
+        "AXMenuItem" | "AXMenuBarItem" => "menu",
+        "AXRow" | "AXCell" | "AXImage" => "item",
+        "AXCheckBox" | "AXSwitch" => "check",
+        "AXRadioButton" => "radio",
+        "AXPopUpButton" | "AXComboBox" => "combo",
+        "AXSlider" | "AXIncrementor" => "slider",
+        "AXStaticText" | "AXHeading" => "text",
         _ => return None,
     })
+}
+
+/// 앱 안의 것 하나를 붙잡아 둔 손잡이.
+#[derive(Clone, Debug, Default)]
+pub struct Grip(Option<CFType>);
+
+// SAFETY: AXUIElement는 바뀌지 않는 표시일 뿐이고, 붙잡고 놓는 일은 어느 스레드에서 해도 된다.
+unsafe impl Send for Grip {}
+// SAFETY: 위와 같다.
+unsafe impl Sync for Grip {}
+
+fn yes(e: &CFType, name: &'static str) -> Option<bool> {
+    get(e, name)?.downcast::<CFBoolean>().map(bool::from)
+}
+
+fn put(e: &CFType, name: &'static str, v: &CFType) -> bool {
+    // SAFETY: 살아 있는 요소와 값을 상수 이름으로 넘긴다.
+    unsafe { AXUIElementSetAttributeValue(e.as_CFTypeRef(), CFString::from_static_string(name).as_CFTypeRef(), v.as_CFTypeRef()) == 0 }
+}
+
+fn press(e: &CFType) -> bool {
+    // SAFETY: 살아 있는 요소에 상수 이름으로 부탁한다.
+    unsafe { AXUIElementPerformAction(e.as_CFTypeRef(), CFString::from_static_string("AXPress").as_CFTypeRef()) == 0 }
+}
+
+fn flag(on: bool) -> CFType {
+    if on { CFBoolean::true_value() } else { CFBoolean::false_value() }.as_CFType()
+}
+
+fn reach(e: &CFType, what: &Touch) -> bool {
+    match what {
+        Touch::Press if kind(&text(e, "AXRole")) == Some("edit") => put(e, "AXFocused", &flag(true)),
+        Touch::Press | Touch::Toggle => press(e),
+        Touch::Select => put(e, "AXSelected", &flag(true)) || press(e),
+        Touch::Expand(open) => put(e, "AXExpanded", &flag(*open)) || press(e),
+        Touch::Focus => put(e, "AXFocused", &flag(true)),
+    }
+}
+
+/// 마우스를 움직이지 않고 누르거나 쓴다. 앱이 그 방법을 모르면 false.
+pub fn touch(g: &Grip, what: &Touch) -> bool {
+    if g.0.is_none() {
+        return false;
+    }
+    let (g, what) = (g.clone(), what.clone());
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let g = g;
+        let _ = tx.send(g.0.as_ref().is_some_and(|e| reach(e, &what)));
+    });
+    // 답이 늦는 것은 누른 일로 창이 떠서 앱이 바쁜 것이다
+    !matches!(rx.recv_timeout(Duration::from_millis(900)), Ok(false))
+}
+
+/// 창을 내리거나 키우거나 닫는다.
+pub fn change((pid, title, at, _): Look, what: &str) -> bool {
+    let Some(w) = app(pid).and_then(|a| window(&a, &title, at)) else { return false };
+    let button = |n| get(&w, n).and_then(element).is_some_and(|b| press(&b));
+    match what {
+        "minimize" => put(&w, "AXMinimized", &flag(true)),
+        "restore" => put(&w, "AXMinimized", &flag(false)),
+        "maximize" => button("AXZoomButton"),
+        "close" => button("AXCloseButton"),
+        _ => false,
+    }
+}
+
+fn words(e: &CFType, max: usize, depth: u32, end: Instant, out: &mut String) {
+    if out.len() >= max || depth > 60 || Instant::now() >= end || secret(e) {
+        return;
+    }
+    if matches!(text(e, "AXRole").as_str(), "AXStaticText" | "AXTextArea")
+        && let Some(t) = get(e, "AXValue").and_then(|v| v.downcast::<CFString>())
+    {
+        out.push_str(&t.to_string());
+        out.push('\n');
+        return;
+    }
+    for k in kids(e, "AXChildren") {
+        words(&k, max, depth + 1, end, out);
+    }
+}
+
+/// 창 안의 글 전부. 화면 밖으로 밀려난 것까지 읽는다.
+pub fn page((pid, title, at, max): Look) -> String {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut out = String::new();
+        if let Some(w) = app(pid).and_then(|a| window(&a, &title, at)) {
+            words(&w, max, 0, Instant::now() + Duration::from_millis(3500), &mut out);
+        }
+        let _ = tx.send(out);
+    });
+    rx.recv_timeout(Duration::from_secs(4)).unwrap_or_default()
 }
 
 fn window(app: &CFType, title: &str, at: Rect) -> Option<CFType> {
@@ -124,24 +222,42 @@ fn window(app: &CFType, title: &str, at: Rect) -> Option<CFType> {
     all.iter().find(same).or_else(|| all.iter().find(|w| !title.is_empty() && text(w, "AXTitle") == title)).or(all.first()).cloned()
 }
 
-fn walk(e: &CFType, all: Rect, max: usize, depth: u32, end: Instant, out: &mut Vec<Element>) {
-    if out.len() >= max || depth > 60 || Instant::now() >= end {
+/// `count`는 지금까지 찾은 (누를 것, 글)의 수
+fn walk(e: &CFType, all: Rect, max: usize, depth: u32, end: Instant, count: &mut (usize, usize), out: &mut Vec<Element>) {
+    if count.0 >= max || depth > 60 || Instant::now() >= end {
         return;
     }
     if let Some(kind) = kind(&text(e, "AXRole"))
+        && (kind != "text" || count.1 < max)
         && let Some(a) = area(e)
         && a.w > 3
         && a.h > 3
         && crate::glass::cross(a, all).is_some()
-        && get(e, "AXEnabled").and_then(|v| v.downcast::<CFBoolean>()).is_none_or(bool::from)
+        && yes(e, "AXEnabled").unwrap_or(true)
     {
-        let name = label(e);
-        if !name.is_empty() || kind == "입력칸" {
-            out.push(Element { kind, name, area: a });
+        let name = if kind == "text" { text(e, "AXValue") } else { label(e) };
+        if !name.is_empty() || kind == "edit" {
+            if kind == "text" { count.1 += 1 } else { count.0 += 1 }
+            let password = secret(e);
+            let value = if password || !matches!(kind, "edit" | "combo" | "slider") { String::new() } else { text(e, "AXValue") };
+            let on = || get(e, "AXValue").and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64()).unwrap_or(0) != 0;
+            let state = match kind {
+                "check" => if on() { "on" } else { "off" },
+                "radio" | "tab" if on() => "selected",
+                "item" if yes(e, "AXSelected") == Some(true) => "selected",
+                "menu" | "combo" | "item" | "button" => match yes(e, "AXExpanded") {
+                    Some(true) => "open",
+                    Some(false) => "closed",
+                    None => "",
+                },
+                _ => "",
+            };
+            let focus = kind != "text" && yes(e, "AXFocused") == Some(true);
+            out.push(Element { kind, name, area: a, value, state, focus, password, grip: Grip(Some(e.clone())) });
         }
     }
     for k in kids(e, "AXChildren") {
-        walk(&k, all, max, depth + 1, end, out);
+        walk(&k, all, max, depth + 1, end, count, out);
     }
 }
 
@@ -158,7 +274,7 @@ pub fn elements(windows: Vec<Option<Look>>, wait: Duration) -> Vec<Vec<Element>>
             let mut out = vec![];
             let end = Instant::now() + wait.mul_f32(0.8);
             if let Some(w) = app(pid).and_then(|a| window(&a, &title, at)) {
-                walk(&w, at, max, 0, end, &mut out);
+                walk(&w, at, max, 0, end, &mut (0, 0), &mut out);
             }
             let _ = tx.send((i, out));
         });

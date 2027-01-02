@@ -32,6 +32,8 @@ pub enum Voice {
     Part(String),
     Done(String),
     Failed(String),
+    /// 남은 말까지 다 적고 그만 듣는다
+    Ended,
 }
 
 fn dir() -> PathBuf {
@@ -182,7 +184,7 @@ impl Ears {
 }
 
 /// 켜져 있는 동안 듣는다. 버리면 마이크도 꺼진다.
-pub struct Listen(Arc<AtomicBool>);
+pub struct Listen(Arc<AtomicBool>, Arc<AtomicBool>);
 
 impl Drop for Listen {
     fn drop(&mut self) {
@@ -195,26 +197,34 @@ impl Listen {
     pub fn start(lang: String, playing: impl Fn() -> bool + Send + 'static, on: impl Fn(Voice) + Send + 'static) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let end = stop.clone();
+        let last = Arc::new(AtomicBool::new(false));
+        let finish = last.clone();
         std::thread::spawn(move || {
-            if let Err(e) = run(&lang, &end, &playing, &on)
+            if let Err(e) = run(&lang, &end, &finish, &playing, &on)
                 && !end.load(Relaxed)
             {
                 on(Voice::Failed(format!("{e:#}")));
             }
         });
-        Self(stop)
+        Self(stop, last)
+    }
+
+    /// 지금까지 한 말만 마저 적고 끝낸다.
+    pub fn finish(&self) {
+        self.1.store(true, Relaxed);
     }
 }
 
-fn run(lang: &str, stop: &AtomicBool, playing: &dyn Fn() -> bool, on: &dyn Fn(Voice)) -> Result<()> {
+fn run(lang: &str, stop: &AtomicBool, finish: &AtomicBool, playing: &dyn Fn() -> bool, on: &dyn Fn(Voice)) -> Result<()> {
     let dir = dir();
     fetch(&dir, stop, on)?;
     on(Voice::Status("음성 인식 준비 중".into()));
-    let mut ears = Ears::new(&dir, lang)?;
     let (tx, rx) = channel();
     let _mic = Mic::open(RATE as u32, move |pcm, level| {
         let _ = tx.send((pcm, level));
     })?;
+    // 준비하는 동안 한 말도 놓치지 않게 마이크부터 켰다
+    let mut ears = Ears::new(&dir, lang)?;
     on(Voice::Ready);
     let mut n = 0u32;
     while !stop.load(Relaxed) {
@@ -234,6 +244,14 @@ fn run(lang: &str, stop: &AtomicBool, playing: &dyn Fn() -> bool, on: &dyn Fn(Vo
         }
         let f: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
         ears.hear(&f, on);
+        if finish.load(Relaxed) {
+            let rest: Vec<f32> = rx.try_iter().flat_map(|(pcm, _)| pcm).map(|s| s as f32 / 32768.0).collect();
+            ears.hear(&rest, on);
+            // 조용해져야 말이 끝난 것으로 안다
+            ears.hear(&vec![0.0; RATE], on);
+            on(Voice::Ended);
+            break;
+        }
     }
     Ok(())
 }

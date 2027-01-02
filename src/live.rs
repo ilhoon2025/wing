@@ -58,10 +58,10 @@ impl Link {
     }
 }
 
-const TOOL: &str = "화면을 조작한다. commands에 명령을 한 줄에 하나씩 적는다. 결과로 새 화면과 단추 목록을 받는다.";
+const TOOL: &str = "Operate the screen. commands is one JSON object with steps, as described in the instructions. Returns the new screen.";
 
 pub fn hello(c: &Connection, system: &str, speak: bool) -> Value {
-    let params = json!({"type": "object", "properties": {"commands": {"type": "string", "description": "예: > click 500 300"}}, "required": ["commands"]});
+    let params = json!({"type": "object", "properties": {"commands": {"type": "string", "description": "for example {\"steps\":[{\"tool\":\"click\",\"args\":{\"id\":\"e5\"}}]}"}}, "required": ["commands"]});
     if c.kind == Kind::GeminiLive {
         json!({"setup": {
             "model": format!("models/{}", c.model.trim_start_matches("models/")),
