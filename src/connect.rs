@@ -42,6 +42,7 @@ fn files(id: &str) -> Vec<PathBuf> {
     match id {
         "claude-desktop" => {
             let dir = roaming().join("Claude");
+            #[cfg_attr(not(windows), allow(unused_mut))]
             let mut all = one(dir.clone(), dir.join("claude_desktop_config.json"));
             // 스토어 꾸러미로 깔린 Claude는 자기 폴더 안의 것을 읽는다
             #[cfg(windows)]
